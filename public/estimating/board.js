@@ -1104,7 +1104,7 @@
     return out;
   }
 
-  const FIELDS = [['project', 'Project name', 'text', true], ['owner', 'Owner', 'text'], ['architect', 'Architect', 'text'], ['location', 'Location', 'text'], ['sector', 'Sector', 'select', false, SECTORS], ['delivery', 'Delivery', 'select', false, DELIVERY], ['submit_method', 'How to submit', 'text'], ['bid_opening', 'Bid opening location', 'text'], ['bid_security', 'Bid security', 'text'], ['prebid', 'Pre-bid (text)', 'text'], ['description', 'Job description', 'area'], ['source_doc', 'Source documents', 'area']];
+  const FIELDS = [['project', 'Project name', 'text', true], ['owner', 'Owner', 'text'], ['architect', 'Architect', 'text'], ['location', 'Location', 'text'], ['sector', 'Sector', 'select', false, SECTORS], ['delivery', 'Delivery', 'select', false, DELIVERY], ['submit_method', 'How to submit', 'text'], ['bid_opening', 'Bid opening location', 'text'], ['bid_security', 'Bid security', 'text'], ['prebid', 'Pre-bid (text)', 'text'], ['description', 'Job description', 'area'], ['source_doc', 'Source documents', 'area'], ['planholders', 'Planholders (from SIBA)', 'area']];
   function editorFor(b) {
     const id = b._id; const box = el('div', 'ed');
     const inputs = {};
@@ -1311,7 +1311,7 @@
   (window.FM_READY || Promise.resolve(null)).then(x => { if (x) Object.assign(FM, x);
     // Read only on this page (User Permissions): show everything, change nothing.
     { const key = { schedule: 'est_schedule', gng: 'est_gng', history: 'est_history' }[VIEW]; const lv = FM.me && FM.me.perm ? FM.me.perm[key] || 0 : 2;
-      if (lv < 2) { S.canWrite = false; ['#add-open', '#gng-add-open'].forEach(sel => { const b = $(sel); if (b) b.hidden = true; }); showBanner('Read only: you can view this page but not change it. Ask the Workforce Manager or Office Manager for access.'); renderAll(); } } { const ss = $('#g-sector'); if (ss && !ss.options.length) ['', ...SECTORS].forEach(v => { const o = el('option', null, v || '—'); o.value = v; ss.appendChild(o); }); }
+      if (lv < 2) { S.canWrite = false; ['#add-open', '#gng-add-open', '#gng-imp-open'].forEach(sel => { const b = $(sel); if (b) b.hidden = true; }); showBanner('Read only: you can view this page but not change it. Ask the Workforce Manager or Office Manager for access.'); renderAll(); } } { const ss = $('#g-sector'); if (ss && !ss.options.length) ['', ...SECTORS].forEach(v => { const o = el('option', null, v || '—'); o.value = v; ss.appendChild(o); }); }
     const sel = $('#g-source'); if (sel) { sel.textContent = ''; [''].concat(FM.sources || []).forEach(v => { const o = el('option', null, v || '—'); o.value = v; sel.appendChild(o); }); } renderGoNoGo(); });
   function scoreOf(b) {
     const cfg = FM.scorecard; if (!cfg) return null;
@@ -1506,6 +1506,18 @@
         } else cap.appendChild(document.createTextNode('No bid date yet, so capacity that week can\'t be checked.'));
         main.appendChild(cap);
       }
+      if (b.siba_job || b.planholders || b.siba_notes) { // from the nightly SIBA import
+        const sb = el('div', 'gsiba');
+        const bits = [];
+        if (b.siba_job) bits.push(['SIBA #', b.siba_job]);
+        if (b.siba_flags) bits.push(['Flags', b.siba_flags]);
+        if (b.bid_security) bits.push(['Bid security', b.bid_security]);
+        if (b.prebid) bits.push(['Pre-bid', b.prebid]);
+        if (b.siba_notes) bits.push(['Notes', b.siba_notes]);
+        if (b.planholders) bits.push(['Planholders', b.planholders]);
+        bits.forEach(([k, v], i) => { if (i) sb.appendChild(document.createTextNode(' · ')); sb.appendChild(el('b', null, k + ': ')); sb.appendChild(document.createTextNode(String(v))); });
+        main.appendChild(sb);
+      }
       if (S.editing === b._id) main.appendChild(editorFor(b));
       if (FM.scorecard) {
         const qs = el('div', 'gqs');
@@ -1569,6 +1581,121 @@
       await S.db.doc('bids/' + id).set(docData);
       $('#gng-form').reset(); $('#gng-form').hidden = true; m.textContent = '';
     } catch (e) { m.className = 'msg err'; m.textContent = 'That possible bid did not save.'; if (e.code) writeFailed(e); }
+  });
+
+  // ---- Import the nightly SIBA file (GNG-Import-YYYY-MM-DD.csv, written by the scheduled Claude task) ----
+  // New rows become possible bids (Lead). Update rows refresh a bid already on the board (matched by SIBA job #,
+  // then project name); a SIBA job not yet on the board is added. Filtered rows are listed but not ticked.
+  // Nothing someone decided or rated is overwritten: ratings only fill blanks, status and decisions are untouched.
+  function parseCsv(text) {
+    const rows = []; let row = [], f = '', q = false;
+    text = String(text || '').replace(/^﻿/, '');
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; continue; }
+      if (c === '"') q = true; else if (c === ',') { row.push(f); f = ''; } else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); f = ''; if (row.some(x => x !== '')) rows.push(row); row = []; } else f += c;
+    }
+    row.push(f); if (row.some(x => x !== '')) rows.push(row);
+    if (!rows.length) return [];
+    const head = rows[0].map(h => h.trim().toLowerCase());
+    return rows.slice(1).map(r => { const o = {}; head.forEach((h, i) => { o[h] = (r[i] || '').trim(); }); return o; });
+  }
+  const normProj = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|of|at|for)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  function impMatch(r) {
+    if (r.siba_job) { const id = 'SIBA-' + safeId(r.siba_job); const m = S.bids.find(b => b._id === id || (b.siba_job && b.siba_job === r.siba_job)); if (m) return m; }
+    const n = normProj(r.project); return n ? S.bids.find(b => normProj(b.project) === n) || null : null;
+  }
+  const RATE_KEYS = { rate_territory: 'territory', rate_size: 'size', rate_sector: 'sector' };
+  const fmtTime = (t) => { const m = /^(\d{1,2}):(\d{2})\s*([ap])\.?m\.?$/i.exec(String(t || '').trim()); return m ? (+m[1]) + ':' + m[2] + ' ' + m[3].toUpperCase() + 'M' : String(t || '').trim(); };
+  function impFields(r) {
+    const rom = parseMoney(r.rom); const out = {};
+    const set = (k, v) => { if (v != null && v !== '') out[k] = v; };
+    set('project', r.project); set('owner', r.owner); set('architect', r.architect); set('location', r.location);
+    if (SECTORS.includes(r.sector)) out.sector = r.sector; if (DELIVERY.includes(r.delivery)) out.delivery = r.delivery;
+    if (Number.isFinite(rom) && rom > 0) out.rom = rom;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(r.bid_date || '')) out.bid_date = r.bid_date;
+    set('bid_time', fmtTime(r.bid_time)); set('prebid', r.prebid); set('bid_security', r.bid_security); set('submit_method', r.submit_method);
+    set('description', r.description); set('source_doc', r.plan_link); set('planholders', r.planholders); set('siba_flags', r.flags);
+    if (r.siba_job) out.siba_job = r.siba_job;
+    return out;
+  }
+  function impRatings(r, cur) {
+    const next = Object.assign({}, cur || {}); let changed = false;
+    Object.entries(RATE_KEYS).forEach(([col, key]) => { const v = (r[col] || '').toLowerCase(); if (RATING[v] != null && !(next[key] in RATING)) { next[key] = v; changed = true; } });
+    return changed ? next : null;
+  }
+  function impNote(r) { const d = (r.siba_date || '').replace(/^SIBA Nightly\s*/i, ''); return r.claude_notes ? (d ? d + ': ' : '') + r.claude_notes : ''; }
+  function showImport(rows, fileName) {
+    const box = $('#gng-imp'); box.textContent = ''; box.hidden = false;
+    const keep = rows.filter(r => r.project && ['new', 'update', 'filtered'].includes((r.row_type || '').toLowerCase()));
+    keep.forEach(r => { r.row_type = r.row_type.toLowerCase(); r._match = impMatch(r); });
+    const main = keep.filter(r => r.row_type !== 'filtered'), filt = keep.filter(r => r.row_type === 'filtered');
+    box.appendChild(el('h3', null, 'Import ' + (fileName || 'SIBA file')));
+    box.appendChild(el('p', 'isub', main.length + ' to bring in (' + main.filter(r => r.row_type === 'new').length + ' new, ' + main.filter(r => r.row_type === 'update').length + ' updates) · ' + filt.length + ' filtered out by the rules. New jobs land below as possible bids; nothing you rated or decided is overwritten.'));
+    const table = (list, checked) => {
+      const t = el('table'); const hr = el('tr'); ['', 'Type', 'Project', 'Bid date', 'ROM', 'Why / flags', 'On the board'].forEach((h, i) => { const th = el('th', i >= 4 && i !== 5 ? 'hide-sm' : null, h); hr.appendChild(th); }); const th0 = el('thead'); th0.appendChild(hr); t.appendChild(th0);
+      const tb = el('tbody');
+      list.forEach(r => {
+        const tr = el('tr'); const c = el('td', 'c'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = checked; cb.setAttribute('aria-label', 'Import ' + r.project); r._cb = cb; c.appendChild(cb); tr.appendChild(c);
+        const ty = el('td'); ty.appendChild(el('span', 'rt ' + r.row_type, r.row_type)); tr.appendChild(ty);
+        const p = el('td'); p.appendChild(el('div', null, r.project)); p.appendChild(el('div', 'why', [r.owner, r.location || r.county, r.siba_job ? 'SIBA #' + r.siba_job : ''].filter(Boolean).join(' · '))); tr.appendChild(p);
+        tr.appendChild(el('td', null, r.bid_date ? fmtDay(r.bid_date) + (r.bid_time ? ' ' + r.bid_time : '') : '—'));
+        const rom = parseMoney(r.rom); tr.appendChild(el('td', 'hide-sm', Number.isFinite(rom) && rom > 0 ? money(rom) : '—'));
+        tr.appendChild(el('td', 'why', [r.filter_reason, r.flags, r.row_type === 'update' ? r.claude_notes : ''].filter(Boolean).join(' · ') || '—'));
+        tr.appendChild(el('td', 'why hide-sm', r._match ? 'Yes – ' + statusOf(r._match) + (r.row_type === 'new' ? ' (will update it)' : '') : 'No – will be added'));
+        tb.appendChild(tr);
+      });
+      t.appendChild(tb); return t;
+    };
+    if (main.length) box.appendChild(table(main, true)); else box.appendChild(el('p', 'isub', 'Nothing new or updated in this file.'));
+    if (filt.length) { const d = el('details'); d.appendChild(el('summary', null, 'Filtered out (' + filt.length + ') – tick any you still want')); d.appendChild(table(filt, false)); box.appendChild(d); }
+    const acts = el('div', 'acts'); const go = el('button', 'btn', 'Import ticked'); go.type = 'button'; const cancel = el('button', 'btn sec', 'Cancel'); cancel.type = 'button'; const m = el('span', 'msg');
+    cancel.addEventListener('click', () => { box.hidden = true; box.textContent = ''; });
+    go.addEventListener('click', async () => {
+      const picked = keep.filter(r => r._cb && r._cb.checked);
+      if (!picked.length) { m.className = 'msg err'; m.textContent = 'Tick at least one row.'; return; }
+      go.disabled = true; m.className = 'msg'; m.textContent = 'Importing…';
+      let added = 0, updated = 0, failed = 0;
+      for (const r of picked) {
+        try {
+          const cur = impMatch(r); const f = impFields(r); const note = impNote(r);
+          if (cur) {
+            const patch = {};
+            ['owner', 'architect', 'location', 'sector', 'delivery', 'rom', 'prebid', 'bid_security', 'submit_method', 'description', 'source_doc'].forEach(k => { if (f[k] != null && (cur[k] == null || cur[k] === '')) patch[k] = f[k]; });
+            if (f.bid_date && f.bid_date !== cur.bid_date) patch.bid_date = f.bid_date;
+            if (f.bid_time && f.bid_time !== cur.bid_time && f.bid_time !== 'TBD') patch.bid_time = f.bid_time;
+            if (f.planholders && f.planholders !== cur.planholders) patch.planholders = f.planholders;
+            if (f.siba_flags && f.siba_flags !== cur.siba_flags) patch.siba_flags = f.siba_flags;
+            if (f.siba_job && !cur.siba_job) patch.siba_job = f.siba_job;
+            if (note && !String(cur.siba_notes || '').includes(note)) patch.siba_notes = (cur.siba_notes ? cur.siba_notes + ' | ' : '') + note;
+            const rt = impRatings(r, cur.scorecard && cur.scorecard.ratings); if (rt) patch.scorecard = Object.assign({}, cur.scorecard || {}, { ratings: rt });
+            if (Object.keys(patch).length) { await S.db.doc('bids/' + cur._id).update(patch); updated++; }
+          } else {
+            const id = r.siba_job ? 'SIBA-' + safeId(r.siba_job) : (safeId(r.project.toUpperCase()).slice(0, 32) + '-' + Date.now().toString(36).slice(-6));
+            const doc = Object.assign(newBidDoc({ project: r.project, date: f.bid_date || '', time: f.bid_time || '', owner: f.owner, architect: f.architect, location: f.location, rom: f.rom != null ? String(f.rom) : '', source: 'SIBA nightly ' + (r.siba_date || '').replace(/^SIBA Nightly\s*/i, '') }),
+              f, { status: 'Lead', source: 'SIBA / plan room', siba_notes: note, scorecard: { ratings: impRatings(r, {}) || {} } });
+            if (!f.bid_date) doc.bid_date = ''; if (!f.bid_time) doc.bid_time = '';
+            delete doc.siba_date;
+            await S.db.doc('bids/' + id).set(doc); added++;
+          }
+        } catch (e) { failed++; if (e && e.code) writeFailed(e); }
+      }
+      m.className = failed ? 'msg err' : 'msg';
+      m.textContent = 'Added ' + added + ', updated ' + updated + (failed ? ', ' + failed + ' did not save' : '') + '.';
+      if (!failed) setTimeout(() => { box.hidden = true; box.textContent = ''; }, 2500); else go.disabled = false;
+    });
+    acts.appendChild(go); acts.appendChild(cancel); acts.appendChild(m); box.appendChild(acts);
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  $('#gng-imp-open').addEventListener('click', () => { if (!S.db || !S.canWrite) { showBanner('You need Standard access on Go / No-Go to import.'); return; } const f = $('#gng-imp-file'); f.value = ''; f.click(); });
+  $('#gng-imp-file').addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0]; ev.target.value = ''; if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { showBanner('That file is too large for a SIBA import.'); return; }
+    try {
+      const rows = parseCsv(await file.text());
+      if (!rows.length || !('row_type' in rows[0]) || !('project' in rows[0])) { showBanner('That file is not a SIBA import file (it needs row_type and project columns).'); return; }
+      showImport(rows, file.name);
+    } catch (e) { showBanner('Could not read that file.'); }
   });
 
   function renderAll() { renderTypeFilters(); renderLede(); renderTiles(); renderFilters(); renderCal(); renderGoNoGo(); renderGngTiles(); renderPassed(); renderTable(); renderResults(); renderSync(); renderOffNote();
