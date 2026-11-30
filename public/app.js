@@ -392,7 +392,7 @@ async function renderSchedule(page) {
       ${S.view !== 'person' ? `<select data-act="sort" title="Sort projects">${[['job', 'Sort: Job #'], ['pm', 'Sort: Project manager'], ['super', 'Sort: Superintendent']].map(([v, l]) => opt(v, l, S.boardSort)).join('')}</select>` : ''}
       ${S.view === 'person' ? `<select data-act="trade"><option value="">All trades</option>${trades.map((x) => opt(x, x, S.filterTrade)).join('')}</select>` : ''}
       ${canSchedule() ? `<button data-act="requests" class="${(isMgr() ? adminCount : appr.pending + openSlots) ? 'attn' : ''}">${isMgr() ? `Requests${adminCount ? ` (${adminCount})` : ''}` : `My requests${appr.pending + openSlots + appr.rejected + rejSlots ? ` (${appr.pending + openSlots + appr.rejected + rejSlots})` : ''}`}</button>
-        <button data-act="copy">Copy last week →</button><button data-act="timeoff">Time off</button>
+        <button data-act="copy">Copy last week →</button><button data-act="timeoff" class="two-line" title="Mark time off for field labor (superintendents request their own on Time Off)">Field Labor Time Off<small>(not superintendent)</small></button>
         <button class="primary" data-act="add">${isMgr() ? '+ Schedule crew' : '+ Request crew'}</button>` : ''}
       <button data-act="print">Print</button>
     </div>
@@ -1333,7 +1333,7 @@ function timeOffModal(pre) {
         <label>Note (optional)<input name="note" maxlength="150"></label>
       </div>
       <label class="check"><input type="checkbox" name="weekdays_only" checked> Work days only (skips weekends and union holidays)</label>
-      <div class="small muted">Any future dates work – e.g. three weeks next spring. It also appears on the employee's record and the Time Off calendar.</div>`,
+      <div class="small muted">Past or future dates work – catch up missed days or enter three weeks next spring. It also appears on the employee's record and the Time Off calendar.</div>`,
     footer: `<button data-close>Cancel</button><button class="primary" data-act="go">Save</button>`,
   });
   $('[name=employee_id]', m.el).onchange = (ev) => { $('[name=reason]', m.el).innerHTML = reasonsFor(S.crew.find((x) => x.id === Number(ev.target.value))).map((x) => opt(x, x)).join(''); };
@@ -1382,13 +1382,13 @@ function requestOffModal(bal, reasons, after) {
   const m = modal({
     title: 'Request time off',
     body: `${left ? `<div class="small">You have ${left} left for ${bal.year}.</div>` : ''}
-      <div class="grid2"><label>First day<input type="date" name="from" value="${t}" min="${t}"></label><label>Last day<input type="date" name="to" value="${t}" min="${t}"></label></div>
+      <div class="grid2"><label>First day<input type="date" name="from" value="${t}"></label><label>Last day<input type="date" name="to" value="${t}"></label></div>
       <div class="grid2"><label>Type<select name="reason">${(reasons || []).map((x) => opt(x, x)).join('')}</select></label>
         <label>Hours per day<input type="number" name="hours" step="${bal?.employee_type === 'superintendent' ? 1 : 0.5}" min="${bal?.employee_type === 'superintendent' ? 1 : 0.5}" max="24" value="${S.settings.default_hours || 8}"></label></div>
       ${bal?.employee_type === 'superintendent' ? '<div class="small muted">Superintendent PTO is taken in whole hours.</div>' : ''}
       <label>Note (optional)<input name="note" maxlength="300" placeholder="e.g. Family trip – back Monday"></label>
       <label class="check"><input type="checkbox" name="weekdays_only" checked> Work days only (skips weekends and union holidays)</label>
-      <div class="small muted">Your request goes to the manager for approval. You'll see the answer on Time Off, and by email if your login has an email address.</div>`,
+      <div class="small muted">Past days are fine too – use them for time off that was missed. Your request goes to the manager for approval. You'll see the answer on Time Off, and by email if your login has an email address.</div>`,
     footer: '<button data-close>Cancel</button><button class="primary" data-act="go">Send request</button>',
   });
   $('[data-act=go]', m.el).onclick = async () => {

@@ -443,3 +443,7 @@ header.top .spacer { flex: 1; }
 .perm-grid th.c, .perm-grid td.c { text-align: center; width: 90px; }
 .perm-grid tr.pg td { background: var(--tint, #f3f3f3); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--soft, #666); }
 .perm-grid input[type=radio] { width: 18px; height: 18px; accent-color: var(--orange, #F15A22); }
+
+/* Two-line toolbar button (Field Labor Time Off) */
+button.two-line { display: inline-flex; flex-direction: column; align-items: center; line-height: 1.15; padding-top: 4px; padding-bottom: 4px; }
+button.two-line small { font-size: 11px; font-weight: 400; opacity: .75; }
