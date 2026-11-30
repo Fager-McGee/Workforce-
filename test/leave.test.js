@@ -370,3 +370,13 @@ test('a partial day off (e.g. 1 hour) can be requested, approved and scheduled a
   await boss('POST', '/time-off', { employee_id: eSue, from: d2, to: d2, reason: 'PTO', hours: 8 });
   assert.equal((await boss('POST', '/assignments', { project_id: job2, employee_ids: [eSue], dates: [d2], planned_hours: 8 })).status, 409);
 });
+
+test('missed time off can be requested for past days (up to a year back)', async () => {
+  const d = new Date(Date.now() - 10 * 864e5).toISOString().slice(0, 10);
+  const r = await dan('POST', '/time-off/request', { from: d, reason: 'Sick / medical' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const old = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
+  const r2 = await dan('POST', '/time-off/request', { from: old, reason: 'Sick / medical' });
+  assert.equal(r2.status, 400);
+  assert.match(r2.body.error, /one year/);
+});

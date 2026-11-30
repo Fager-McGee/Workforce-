@@ -1447,7 +1447,8 @@ function createApp(db, opts = {}) {
     const emp = empRow.get(eid); const type = typeOf(emp);
     const dates = offDates(req.body);
     if (dates.length > 60) throw bad('Request at most 60 days at a time.');
-    if (dates[0] < today()) throw bad('Time off must be today or later.');
+    // Past days are allowed so missed time off can be caught up (up to a year back); they still go for approval.
+    if (dates[0] < addDays(today(), -366)) throw bad('Time off can go back at most one year.');
     const reason = str(req.body.reason, 200);
     if (!reason) throw bad('Pick a type of time off.');
     if (!REASONS[type].some((x) => x.toLowerCase() === reason.toLowerCase())) throw bad(`Pick one of: ${REASONS[type].join(', ')}.`);
