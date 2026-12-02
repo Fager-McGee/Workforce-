@@ -5,6 +5,16 @@ const db = require('../server/db');
 const auth = require('../server/auth');
 const { createApp } = require('../server/app');
 
+const { holidaysForYear } = require('../server/holidays');
+const addDay = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+function upcomingMonday() {
+  let d = addDay(new Date().toISOString().slice(0, 10), 7);
+  while (new Date(d + 'T12:00:00Z').getUTCDay() !== 1) d = addDay(d, 1);
+  const off = (x) => holidaysForYear(Number(x.slice(0, 4))).some((h) => h.date === x || h.date === addDay(x, 1));
+  while (off(d)) d = addDay(d, 7);
+  return d;
+}
+
 let server; let base;
 const conn = db.open(':memory:');
 
@@ -293,7 +303,8 @@ test('upgrades a database from an earlier version without losing data', () => {
 });
 
 test('superintendents request crew on their own jobs; the manager approves or rejects with a reason', async () => {
-  const day = '2026-11-16';
+  // A work Monday a week or more ahead (not a union holiday), so the "recent requests" window always includes it.
+  const day = upcomingMonday();
   const mike = (await boss('GET', '/employees')).body.find((e) => e.first_name === 'Mike' && e.last_name === 'Jones');
   // Link the superintendent login to Mike Jones, who runs p1 (set in the earlier projects test)
   await boss('PUT', '/users/2', { username: 'super', name: 'Super', role: 'super', employee_id: mike.id });
@@ -303,7 +314,7 @@ test('superintendents request crew on their own jobs; the manager approves or re
   const r = await supNow('POST', '/assignments', { project_id: p1, employee_ids: [e1, e2], dates: [day], planned_hours: 8 });
   assert.equal(r.status, 200);
   assert.equal(r.body.approval_status, 'pending');
-  assert.equal((await supNow('POST', '/assignments', { project_id: p2, employee_ids: [e1], dates: ['2026-11-17'] })).status, 403);
+  assert.equal((await supNow('POST', '/assignments', { project_id: p2, employee_ids: [e1], dates: [addDay(day, 1)] })).status, 403);
   assert.equal((await supNow('POST', '/assignments/approve', { ids: r.body.created })).status, 403);
 
   // Field staff don't see pending; the manager does

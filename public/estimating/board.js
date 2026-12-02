@@ -558,8 +558,43 @@
 
   // ---- Results entry (bidder rows) ----
   const US = 'Fager-McGee';
+  // Alternates: b.alternates = [{ no, desc, accepted }]; each bidder row carries alts[i] (signed: deducts typed with a minus).
+  // When any alternate is marked accepted, bidders are ranked on the awarded scope: base + accepted alternates.
+  const altsOf = (b) => Array.isArray(b && b.alternates) ? b.alternates : [];
+  const altLabel = (a, i) => 'Alt ' + ((a && String(a.no || '').trim()) || (i + 1));
+  const altNum = (v) => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
+  const moneyS = (v) => v == null ? '' : (v < 0 ? '-' + money(-v) : money(v));
+  function parseSigned(v) {
+    let t = String(v == null ? '' : v).trim(); if (!t) return null;
+    let neg = false;
+    if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1).trim(); }
+    t = t.replace(/^[–—−]/, '-');
+    if (t[0] === '-') { neg = !neg; t = t.slice(1).trim(); }
+    const n = parseMoney(t); if (n == null) return null; if (Number.isNaN(n)) return NaN;
+    return neg ? -n : n;
+  }
+  const awardOf = (r, acc) => r.amount + acc.reduce((t, i) => t + (altNum((r.alts || [])[i]) || 0), 0);
+  // A pasted bid tab with alternates: "Firm  $base  alt1  -alt2 ..." (tabs or spaces). N/A, NB or a dash leaves an alternate blank.
+  function parseTabAlts(text) {
+    const out = [];
+    String(text || '').split(/\n+/).forEach(line => {
+      const toks = line.trim().split(/\t+|\s+/).filter(Boolean); const amts = [];
+      while (toks.length > 1) {
+        const tk = toks[toks.length - 1];
+        if (/^(n\/?a|nb|no-?bid|[-–—])$/i.test(tk)) { amts.unshift(null); toks.pop(); continue; }
+        const v = parseSigned(tk.replace(/,$/, ''));
+        if (v == null || Number.isNaN(v) || !/\d/.test(tk)) break;
+        amts.unshift(v); toks.pop();
+      }
+      while (amts.length && amts[0] == null) amts.shift();
+      if (!amts.length || !(amts[0] > 0)) return;
+      const name = toks.join(' ').replace(/[\s–—:\-]+$/, '').trim(); if (!name) return;
+      out.push({ name, amount: amts[0], alts: amts.slice(1) });
+    });
+    return out;
+  }
   function bidRows(b) {
-    if (Array.isArray(b.res_bids) && b.res_bids.length) return b.res_bids.map(r => ({ name: String(r.name || ''), amount: Number(r.amount) || 0 }));
+    if (Array.isArray(b.res_bids) && b.res_bids.length) return b.res_bids.map(r => ({ name: String(r.name || ''), amount: Number(r.amount) || 0, alts: Array.isArray(r.alts) ? r.alts.map(altNum) : [] }));
     const tab = parseTab(b.res_tab);
     if (tab.length) return tab.map(r => ({ name: isUs(r.name) ? US : r.name, amount: r.amount }));
     const rows = [];
@@ -568,14 +603,17 @@
     return rows;
   }
   function resultStats(b) {
-    const rows = bidRows(b).filter(r => r.amount > 0).sort((a, z) => a.amount - z.amount);
+    const alts = altsOf(b); const acc = alts.map((a, i) => (a.accepted ? i : -1)).filter(i => i >= 0);
+    const baseRows = bidRows(b).filter(r => r.amount > 0);
+    const rows = baseRows.map(r => ({ name: r.name, base: r.amount, alts: r.alts || [], amount: acc.length ? awardOf(r, acc) : r.amount })).sort((a, z) => a.amount - z.amount);
+    const baseSorted = baseRows.slice().sort((a, z) => a.amount - z.amount); const bUs = baseSorted.findIndex(r => isUs(r.name));
     const usI = rows.findIndex(r => isUs(r.name));
     const our = usI >= 0 ? rows[usI].amount : (Number(b.res_our_bid) || 0);
     const low = rows.length ? rows[0].amount : (Number(b.res_low) || 0);
     const rank = Number(b.res_rank) || (usI >= 0 ? usI + 1 : null);
     const n = Math.max(rows.length, Number(b.res_bidders) || 0);
     const second = rank === 1 ? rows.find(r => !isUs(r.name) && r.amount > our) : null;
-    return { rows, our, low, rank, n, lowName: rank === 1 ? US : ((rows[0] && rows[0].name) || b.res_low_bidder || ''), overPct: our && low && our > low ? (our - low) / low * 100 : null, gap2: second ? second.amount - our : null, gap2Pct: second && our ? (second.amount - our) / our * 100 : null };
+    return { alts, acc, baseRank: bUs >= 0 ? bUs + 1 : null, baseLowName: baseSorted[0] ? baseSorted[0].name : '', rows, our, low, rank, n, lowName: rank === 1 ? US : ((rows[0] && rows[0].name) || b.res_low_bidder || ''), overPct: our && low && our > low ? (our - low) / low * 100 : null, gap2: second ? second.amount - our : null, gap2Pct: second && our ? (second.amount - our) / our * 100 : null };
   }
   function resultsCard(b) {
     const id = b._id, st = statusOf(b);
@@ -592,8 +630,23 @@
     else if (s.our && s.rank) line = 'FM placed ' + s.rank + (s.n ? ' of ' + s.n : '') + ' at ' + money(s.our) + '.' + (s.overPct != null ? ' Low was ' + (s.lowName || 'not recorded') + ' at ' + money(s.low) + ', ' + money(s.our - s.low) + ' (' + pct(s.overPct) + ') under us.' : '');
     else if (s.our) line = 'Our bid: ' + money(s.our) + '. Add the other bids to see where we placed.';
     else line = 'No numbers logged yet.';
+    if (s.acc.length && s.our) line += ' Ranked on the awarded scope: base + ' + s.acc.map(i => altLabel(s.alts[i], i)).join(', ') + '.' + (s.baseRank && s.baseRank !== s.rank ? ' On the base bid alone FM was ' + (s.baseRank === 1 ? 'low' : ordinal(s.baseRank)) + '.' : '');
     box.appendChild(el('span', 'fv', line));
-    if (s.rows.length > 1) {
+    if (s.alts.length && s.rows.length) {
+      const t = el('table', 'htab small alttab'); const th = el('thead'); const hr = el('tr');
+      ['#', 'Bidder', 'Base'].concat(s.alts.map((a, i) => altLabel(a, i) + (a.accepted ? ' ✓' : ''))).concat(s.acc.length ? ['Award total'] : []).concat(['vs. low']).forEach((c, j) => { const h = el('th', j === 1 ? null : 'num', c); if (j >= 3 && j < 3 + s.alts.length) h.title = (s.alts[j - 3].desc || '') + (s.alts[j - 3].accepted ? ' (accepted)' : ''); hr.appendChild(h); });
+      th.appendChild(hr); t.appendChild(th);
+      const hb = el('tbody');
+      const best = s.alts.map((_, i) => { const v = s.rows.map(r => altNum(r.alts[i])).filter(x => x != null); return v.length ? Math.min(...v) : null; });
+      s.rows.forEach((r, i) => {
+        const tr = el('tr', isUs(r.name) ? 'us' : null);
+        const cells = [String(i + 1), r.name, money(r.base)].concat(s.alts.map((_, k) => { const v = altNum(r.alts[k]); return v == null ? '—' : moneyS(v); })).concat(s.acc.length ? [money(r.amount)] : []).concat([i === 0 ? 'Low' : '+' + pct((r.amount - s.low) / s.low * 100)]);
+        cells.forEach((c, j) => { const td = el('td', j === 1 ? null : 'num', c); if (j >= 3 && j < 3 + s.alts.length && best[j - 3] != null && altNum(r.alts[j - 3]) === best[j - 3] && s.rows.length > 1) td.classList.add('altbest'); tr.appendChild(td); });
+        hb.appendChild(tr);
+      });
+      t.appendChild(hb); const tw = el('div', 'tw'); tw.appendChild(t); box.appendChild(tw);
+      box.appendChild(el('span', 'fv small', s.alts.map((a, i) => altLabel(a, i) + (a.desc ? ' – ' + a.desc : '') + (a.accepted ? ' (accepted)' : '')).join(' · ') + '. Bold = lowest price on that alternate.'));
+    } else if (s.rows.length > 1) {
       const t = el('table', 'htab small'); const hb = el('tbody');
       s.rows.forEach((r, i) => { const tr = el('tr', isUs(r.name) ? 'us' : null); [String(i + 1), r.name, money(r.amount), i === 0 ? 'Low' : '+' + pct((r.amount - s.low) / s.low * 100)].forEach((c, j) => tr.appendChild(el('td', j === 1 ? null : 'num', c))); hb.appendChild(tr); });
       t.appendChild(hb); box.appendChild(t);
@@ -608,10 +661,10 @@
   function resultsEditor(b, s) {
     const id = b._id, st = statusOf(b);
     if (!S.resDraft || S.resDraft.id !== id) {
-      const rows = s.rows.map(r => ({ name: r.name, amount: r.amount }));
-      if (!rows.some(r => isUs(r.name))) rows.unshift({ name: US, amount: s.our || null });
-      while (rows.length < 3) rows.push({ name: '', amount: null });
-      S.resDraft = { id, rows, out: RESULT_ST.has(st) ? st : 'Submitted' };
+      const rows = s.rows.map(r => ({ name: r.name, amount: r.base, alts: (r.alts || []).slice() }));
+      if (!rows.some(r => isUs(r.name))) rows.unshift({ name: US, amount: s.our || null, alts: [] });
+      while (rows.length < 3) rows.push({ name: '', amount: null, alts: [] });
+      S.resDraft = { id, rows, alts: altsOf(b).map(a => ({ no: a.no || '', desc: a.desc || '', accepted: !!a.accepted })), out: RESULT_ST.has(st) ? st : 'Submitted' };
     }
     const D = S.resDraft;
     const w = el('div', 'resed');
@@ -626,28 +679,71 @@
     const syncF = () => { const v = oc.value; D.out = v; lrF.hidden = !(v === 'Lost' || v === 'No award'); jobF.hidden = v !== 'Won'; conF.hidden = v !== 'Won'; };
     oc.addEventListener('change', syncF); syncF();
     w.appendChild(top);
+    // Alternates for this job (none is fine). Amounts go in the bidder grid below; type deducts with a minus.
+    w.appendChild(el('span', 'fl', 'Alternates: add one per alternate on the bid form (skip if the job had none). Tick Accepted for the ones the owner took.'));
+    const altBox = el('div', 'altdefs');
+    const drawAlts = () => {
+      altBox.textContent = '';
+      D.alts.forEach((a, i) => {
+        const line = el('div', 'altdef');
+        const no = el('input'); no.type = 'text'; no.maxLength = 6; no.value = a.no || String(i + 1); no.id = 'altno-' + id + '-' + i; no.setAttribute('aria-label', 'Alternate number'); no.addEventListener('input', () => { a.no = no.value; drawHead(); });
+        const ds = el('input'); ds.type = 'text'; ds.maxLength = 120; ds.placeholder = 'Description, e.g. Synthetic turf'; ds.value = a.desc || ''; ds.id = 'altdesc-' + id + '-' + i; ds.setAttribute('aria-label', 'Alternate ' + (i + 1) + ' description'); ds.addEventListener('input', () => { a.desc = ds.value; });
+        const ac = el('label', 'chk'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!a.accepted; cb.id = 'altacc-' + id + '-' + i; cb.addEventListener('change', () => { a.accepted = cb.checked; drawHead(); }); ac.appendChild(cb); ac.appendChild(document.createTextNode(' Accepted'));
+        const rm = el('button', 'ib', 'Remove'); rm.type = 'button'; rm.addEventListener('click', () => { D.alts.splice(i, 1); D.rows.forEach(r => { if (Array.isArray(r.alts)) r.alts.splice(i, 1); }); drawAlts(); draw(); });
+        line.appendChild(el('span', 'altlbl', 'Alt')); line.appendChild(no); line.appendChild(ds); line.appendChild(ac); line.appendChild(rm); altBox.appendChild(line);
+      });
+    };
+    w.appendChild(altBox);
+    const addAlt = el('button', 'ib', '+ Add alternate'); addAlt.type = 'button'; addAlt.addEventListener('click', () => { D.alts.push({ no: String(D.alts.length + 1), desc: '', accepted: false }); drawAlts(); draw(); const x = document.getElementById('altdesc-' + id + '-' + (D.alts.length - 1)); if (x) x.focus(); });
+    const aar = el('div', 'row'); aar.appendChild(addAlt); w.appendChild(aar);
     w.appendChild(el('span', 'fl', 'Bids received: enter every number you have. Fager-McGee is always one row.'));
-    const list = el('div', 'resrows');
+    const listWrap = el('div', 'tw');
+    const list = el('div', 'resrows'); listWrap.appendChild(list);
+    const cols = () => 'minmax(10rem,1fr) 150px' + ' 120px'.repeat(D.alts.length) + ' auto';
+    let head = null;
+    const drawHead = () => {
+      if (head) head.remove(); head = null;
+      if (!D.alts.length) return;
+      head = el('div', 'resrow reshead2'); head.style.gridTemplateColumns = cols();
+      [el('span', null, 'Bidder'), el('span', null, 'Base bid')].concat(D.alts.map((a, i) => el('span', null, altLabel(a, i) + (a.accepted ? ' ✓' : '')))).concat([el('span')]).forEach(x => head.appendChild(x));
+      list.insertBefore(head, list.firstChild);
+    };
     const draw = () => {
-      list.textContent = '';
+      list.textContent = ''; head = null;
+      list.classList.toggle('wide', D.alts.length > 0);
+      drawHead();
       D.rows.forEach((r, i) => {
-        const line = el('div', 'resrow');
+        const line = el('div', 'resrow'); line.style.gridTemplateColumns = cols();
+        if (!Array.isArray(r.alts)) r.alts = [];
         const nm = el('input'); nm.type = 'text'; nm.setAttribute('list', 'dl-comp'); nm.placeholder = 'Bidder'; nm.value = r.name || ''; nm.id = 'resname-' + id + '-' + i; nm.setAttribute('aria-label', 'Bidder ' + (i + 1));
         nm.addEventListener('input', () => { r.name = nm.value; });
         const am = el('input'); am.type = 'text'; am.inputMode = 'decimal'; am.placeholder = '$0'; am.value = r.amount > 0 ? money(r.amount) : ''; am.id = 'resamt-' + id + '-' + i; am.setAttribute('aria-label', 'Bid amount ' + (i + 1));
         am.addEventListener('change', () => { const v = parseMoney(am.value); r.amount = Number.isNaN(v) ? null : v; am.value = r.amount > 0 ? money(r.amount) : ''; });
         const rm = el('button', 'ib', 'Remove'); rm.type = 'button'; rm.addEventListener('click', () => { D.rows.splice(i, 1); draw(); });
-        line.appendChild(nm); line.appendChild(am); line.appendChild(rm); list.appendChild(line);
+        line.appendChild(nm); line.appendChild(am);
+        D.alts.forEach((a, k) => {
+          const ai = el('input'); ai.type = 'text'; ai.inputMode = 'decimal'; ai.placeholder = '—'; ai.value = moneyS(altNum(r.alts[k])); ai.id = 'resalt-' + id + '-' + i + '-' + k; ai.setAttribute('aria-label', altLabel(a, k) + ' for bidder ' + (i + 1));
+          ai.addEventListener('change', () => { const v = parseSigned(ai.value); r.alts[k] = (v == null || Number.isNaN(v)) ? null : v; ai.value = moneyS(r.alts[k]); });
+          line.appendChild(ai);
+        });
+        line.appendChild(rm); list.appendChild(line);
       });
     };
-    draw(); w.appendChild(list);
-    const add = el('button', 'ib', '+ Add bidder'); add.type = 'button'; add.addEventListener('click', () => { D.rows.push({ name: '', amount: null }); draw(); });
+    drawAlts(); draw(); w.appendChild(listWrap);
+    const add = el('button', 'ib', '+ Add bidder'); add.type = 'button'; add.addEventListener('click', () => { D.rows.push({ name: '', amount: null, alts: [] }); draw(); });
     const ar = el('div', 'row'); ar.appendChild(add); w.appendChild(ar);
     const msg = el('span', 'msg');
-    const paste = el('textarea', 'note'); paste.rows = 3; paste.id = 'res-paste-' + id; paste.placeholder = 'Samron  $15,250,000\nFager-McGee  $15,480,000';
+    const paste = el('textarea', 'note'); paste.rows = 3; paste.id = 'res-paste-' + id; paste.placeholder = 'Samron  $15,250,000  185,000  -42,000\nFager-McGee  $15,480,000  170,000  -40,000';
     const pb = el('button', 'ib', 'Fill the rows from this paste'); pb.type = 'button';
-    pb.addEventListener('click', () => { const p = parseTab(paste.value); if (!p.length) { msg.className = 'msg err'; msg.textContent = 'No lines with a firm and an amount were found.'; return; } D.rows = p.map(r => ({ name: isUs(r.name) ? US : canonComp(r.name), amount: r.amount })); if (!D.rows.some(r => isUs(r.name))) D.rows.unshift({ name: US, amount: null }); draw(); paste.value = ''; msg.className = 'msg'; msg.textContent = D.rows.length + ' bids filled in. Check them, then Save results.'; });
-    w.appendChild(resField('Or paste a bid tab: one bidder per line, firm then amount', paste, true));
+    pb.addEventListener('click', () => {
+      const p = parseTabAlts(paste.value); if (!p.length) { msg.className = 'msg err'; msg.textContent = 'No lines with a firm and an amount were found.'; return; }
+      const nAlt = Math.max(0, ...p.map(r => r.alts.length));
+      while (D.alts.length < nAlt) D.alts.push({ no: String(D.alts.length + 1), desc: '', accepted: false });
+      D.rows = p.map(r => ({ name: isUs(r.name) ? US : canonComp(r.name), amount: r.amount, alts: r.alts.slice() })).sort((a, z) => a.amount - z.amount);
+      if (!D.rows.some(r => isUs(r.name))) D.rows.unshift({ name: US, amount: null, alts: [] });
+      drawAlts(); draw(); paste.value = ''; msg.className = 'msg'; msg.textContent = D.rows.length + ' bids filled in' + (nAlt ? ' with ' + nAlt + ' alternate' + (nAlt > 1 ? 's' : '') + ' (add the descriptions above)' : '') + '. Check them, then Save results.';
+    });
+    w.appendChild(resField('Or paste a bid tab: one bidder per line – firm, base bid, then each alternate in order (deducts with a minus)', paste, true));
     const pr = el('div', 'row'); pr.appendChild(pb); w.appendChild(pr);
     const ex = el('div', 'resgrid');
     const nIn = el('input'); nIn.type = 'number'; nIn.min = '1'; nIn.id = 'res-n-' + id; nIn.value = b.res_bidders > 0 ? b.res_bidders : ''; nIn.placeholder = 'Counted from rows';
@@ -657,11 +753,15 @@
     w.appendChild(ex);
     const acts = el('div', 'row'); const save = el('button', 'btn', 'Save results'); save.type = 'button'; const cancel = el('button', 'btn sec', 'Cancel'); cancel.type = 'button';
     save.addEventListener('click', async () => {
-      const clean = D.rows.map(r => ({ name: String(r.name || '').trim(), amount: Number(r.amount) || 0 })).filter(r => r.name && r.amount > 0).map(r => ({ name: isUs(r.name) ? US : canonComp(r.name), amount: r.amount })).sort((a, z) => a.amount - z.amount);
+      const altDefs = D.alts.map((a, i) => ({ no: String(a.no || '').trim() || String(i + 1), desc: String(a.desc || '').trim(), accepted: !!a.accepted }));
+      const acc = altDefs.map((a, i) => (a.accepted ? i : -1)).filter(i => i >= 0);
+      const clean = D.rows.map(r => ({ name: String(r.name || '').trim(), amount: Number(r.amount) || 0, alts: altDefs.map((_, k) => altNum((r.alts || [])[k])) })).filter(r => r.name && r.amount > 0)
+        .map(r => Object.assign({ name: isUs(r.name) ? US : canonComp(r.name), amount: r.amount }, altDefs.length ? { alts: r.alts } : {}))
+        .sort((a, z) => awardOf(a, acc) - awardOf(z, acc));
       const usI = clean.findIndex(r => isUs(r.name));
       if (usI < 0) { msg.className = 'msg err'; msg.textContent = 'Enter the Fager-McGee bid amount.'; return; }
       const nV = Math.round(Number(nIn.value)) || 0, rV = Math.round(Number(rIn.value)) || 0, conV = parseMoney(con.value);
-      const patch = { status: oc.value, res_bids: clean, res_tab: '', res_our_bid: clean[usI].amount, res_low: clean[0].amount, res_low_bidder: clean[0].name, res_bidders: Math.max(clean.length, nV), res_rank: Math.max(usI + 1, rV), loss_reason: (oc.value === 'Lost' || oc.value === 'No award') ? lr.value : '', job_no: oc.value === 'Won' ? job.value.trim() : (b.job_no || ''), final_contract: oc.value === 'Won' && conV > 0 ? conV : (b.final_contract || null), res_logged_at: new Date().toISOString() };
+      const patch = { status: oc.value, res_bids: clean, alternates: altDefs, res_tab: '', res_our_bid: awardOf(clean[usI], acc), res_low: awardOf(clean[0], acc), res_low_bidder: clean[0].name, res_bidders: Math.max(clean.length, nV), res_rank: Math.max(usI + 1, rV), loss_reason: (oc.value === 'Lost' || oc.value === 'No award') ? lr.value : '', job_no: oc.value === 'Won' ? job.value.trim() : (b.job_no || ''), final_contract: oc.value === 'Won' && conV > 0 ? conV : (b.final_contract || null), res_logged_at: new Date().toISOString() };
       save.disabled = true;
       try { await S.db.doc('bids/' + id).update(patch); learnComps(clean.map(r => r.name)); S.resEdit = null; S.resDraft = null; if (document.activeElement) document.activeElement.blur(); S.tableStale = false; renderTable(); renderResults(); }
       catch (e) { save.disabled = false; writeFailed(e); }
@@ -737,6 +837,22 @@
     });
     const bySec = new Map(); rows.forEach(r => { const k = r.b.sector || '(not set)'; if (!bySec.has(k)) bySec.set(k, []); bySec.get(k).push(r); });
     fillTable('#hist-sector', ['Sector', 'Bids', 'Won', 'Lost', 'Win %', 'Avg. over low'], Array.from(bySec.entries()).sort((a, z) => z[1].length - a[1].length).map(([k, list]) => { const w = list.filter(r => statusOf(r.b) === 'Won').length, l = list.filter(r => statusOf(r.b) === 'Lost').length; return [k, list.length, w, l, w + l ? Math.round(w / (w + l) * 100) + '%' : '—', pct(avg(list.filter(r => r.s.overPct != null).map(r => r.s.overPct)))]; }), 'No bids yet.');
+    { // Alternates: FM's price against the lowest price on each alternate.
+      const altRows = []; let fmLow = 0, priced = 0, accN = 0, altN = 0;
+      rows.forEach(({ b, s }) => s.alts.forEach((a, i) => {
+        altN++; if (a.accepted) accN++;
+        const us = s.rows.find(r => isUs(r.name)); const fm = us ? altNum(us.alts[i]) : null;
+        const v = s.rows.map(r => ({ n: r.name, x: altNum(r.alts[i]) })).filter(o => o.x != null).sort((p, z) => p.x - z.x);
+        if (fm != null && v.length > 1) { priced++; if (fm === v[0].x) fmLow++; }
+        altRows.push([fmtDay(b.bid_date), b.project, altLabel(a, i), a.desc || '—', fm == null ? '—' : moneyS(fm), v.length ? moneyS(v[0].x) : '—', v.length ? v[0].n : '—', fm != null && v.length ? (fm === v[0].x ? 'Low' : '+' + money(fm - v[0].x)) : '—', a.accepted ? 'Yes' : '']);
+      }));
+      const ab = $('#alt-box');
+      if (ab) {
+        ab.hidden = !altRows.length;
+        $('#alt-count').textContent = altRows.length ? 'FM lowest on ' + fmLow + ' of ' + priced + ' · ' + accN + ' of ' + altN + ' accepted' : '';
+        fillTable('#hist-alts', ['Bid date', 'Project', 'Alt', 'Description', 'FM', 'Lowest', 'Lowest by', 'FM vs lowest', 'Accepted'], altRows, 'No alternates logged.');
+      }
+    }
     const comp = new Map();
     rows.forEach(({ b, s }) => { if (!s.our) return; s.rows.forEach((r, i) => { if (isUs(r.name)) return; const c = comp.get(r.name) || { n: 0, low: 0, beat: 0, diffs: [], last: '' }; c.n++; if (i === 0) c.low++; if (r.amount < s.our) c.beat++; c.diffs.push((r.amount - s.our) / s.our * 100); if ((b.bid_date || '') > c.last) c.last = b.bid_date; comp.set(r.name, c); }); });
     renderCompPanel(comp);
@@ -817,11 +933,15 @@
     try { await S.db.doc('config/competitors').set({ names: (S.comps || []).concat([v]).sort((a, z) => a.localeCompare(z)) }); inp.value = ''; m.className = 'msg'; m.textContent = 'Added ' + v + '.'; } catch (e) { writeFailed(e); }
   }
 
+  function altCsv(s) {
+    return s.alts.map((a, i) => { const us = s.rows.find(r => isUs(r.name)); const v = s.rows.map(r => ({ n: r.name, x: altNum(r.alts[i]) })).filter(o => o.x != null).sort((p, z) => p.x - z.x);
+      return altLabel(a, i) + (a.desc ? ' ' + a.desc : '') + (a.accepted ? ' [accepted]' : '') + ': FM ' + (us && altNum(us.alts[i]) != null ? altNum(us.alts[i]) : 'n/a') + (v.length ? ' / low ' + v[0].x + ' (' + v[0].n + ')' : ''); }).join('; ');
+  }
   async function downloadCsv() {
     const rows = histRows();
     const q = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = ['Bid date', 'Folder', 'Project', 'Owner', 'Sector', 'Delivery', 'Estimators', 'Our bid', 'Low bid', 'Low bidder', 'Our place', 'Bidders', '% over low', 'Gap to 2nd %', 'Outcome', 'Loss reason', 'Foundation job #', 'Contract', 'All bids'];
-    const lines = [head.join(',')].concat(rows.map(({ b, s }) => [b.bid_date, b.id || b._id, b.project, b.owner, b.sector, b.delivery, teamOf(b).join('; '), s.our || '', s.low || '', s.lowName, s.rank || '', s.n || '', s.overPct != null ? s.overPct.toFixed(2) : '', s.gap2Pct != null ? s.gap2Pct.toFixed(2) : '', outcomeOf(b, s), b.loss_reason, b.job_no, b.final_contract || '', s.rows.map(r => r.name + ' ' + r.amount).join('; ')].map(q).join(',')));
+    const head = ['Bid date', 'Folder', 'Project', 'Owner', 'Sector', 'Delivery', 'Estimators', 'Our bid', 'Low bid', 'Low bidder', 'Our place', 'Bidders', '% over low', 'Gap to 2nd %', 'Outcome', 'Loss reason', 'Foundation job #', 'Contract', 'All bids', 'Ranked on', 'Alternates'];
+    const lines = [head.join(',')].concat(rows.map(({ b, s }) => [b.bid_date, b.id || b._id, b.project, b.owner, b.sector, b.delivery, teamOf(b).join('; '), s.our || '', s.low || '', s.lowName, s.rank || '', s.n || '', s.overPct != null ? s.overPct.toFixed(2) : '', s.gap2Pct != null ? s.gap2Pct.toFixed(2) : '', outcomeOf(b, s), b.loss_reason, b.job_no, b.final_contract || '', s.rows.map(r => r.name + ' ' + r.amount).join('; '), s.acc.length ? 'Base + ' + s.acc.map(i => altLabel(s.alts[i], i)).join(', ') : 'Base', altCsv(s)].map(q).join(',')));
     const dl = await claude.use('downloads');
     if (!dl) { showBanner('Downloads are not available in this view.'); return; }
     try { await dl.save({ filename: 'FM Bid Results ' + todayIso + '.csv', data: new Blob([lines.join('\n')], { type: 'text/csv' }) }); } catch (e) {}
