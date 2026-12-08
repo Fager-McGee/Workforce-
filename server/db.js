@@ -355,7 +355,7 @@ const DEFAULT_SETTINGS = {
   super_pto_default_hours: '0',
 };
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 
 // Upgrades databases created by earlier versions without losing data.
 function migrate(db) {
@@ -487,7 +487,7 @@ function migrate(db) {
   if (!db.prepare('PRAGMA table_info(employees)').all().some((c) => c.name === 'pto_tier')) {
     db.exec('ALTER TABLE employees ADD COLUMN pto_tier INTEGER;');
   }
-  // Order of name cards within a job's day on the schedule (drag to reorder). Null = default (by name).
+  // v16: order of name cards within a job's day on the schedule (drag to reorder). Null = default (by name).
   if (!db.prepare('PRAGMA table_info(assignments)').all().some((c) => c.name === 'sort_order')) {
     db.exec('ALTER TABLE assignments ADD COLUMN sort_order INTEGER;');
   }

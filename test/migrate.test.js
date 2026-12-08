@@ -17,6 +17,18 @@ test('a v13 database without users.can_estimate is upgraded on open', () => {
   const conn = db.open(file);
   const cols = conn.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   assert.ok(cols.includes('can_estimate'));
-  assert.equal(conn.prepare('PRAGMA user_version').get().user_version, 15);
+  assert.equal(conn.prepare('PRAGMA user_version').get().user_version, 16);
+  conn.close();
+});
+
+test('a v15 database (live before card ordering) gets assignments.sort_order on open', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wf-mig-')), 't.db');
+  db.open(file).close();
+  const raw = new DatabaseSync(file);
+  raw.exec('ALTER TABLE assignments DROP COLUMN sort_order; PRAGMA user_version = 15;');
+  raw.close();
+  const conn = db.open(file);
+  assert.ok(conn.prepare('PRAGMA table_info(assignments)').all().some((c) => c.name === 'sort_order'));
+  assert.equal(conn.prepare('PRAGMA user_version').get().user_version, 16);
   conn.close();
 });
