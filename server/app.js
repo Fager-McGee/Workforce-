@@ -869,7 +869,7 @@ function createApp(db, opts = {}) {
     const end = days[6];
     const approvedOnly = viewOnly(req);
     const assignments = db.prepare(`${assignmentSelect} WHERE a.work_date BETWEEN ? AND ? ${approvedOnly ? "AND a.approval_status = 'approved'" : ''}
-      ORDER BY e.last_name, e.first_name, a.id`).all(start, end);
+      ORDER BY a.sort_order IS NULL, a.sort_order, e.last_name, e.first_name, a.id`).all(start, end);
     const timeOff = db.prepare(`SELECT t.*, e.first_name, e.last_name FROM time_off t JOIN employees e ON e.id = t.employee_id
       WHERE t.off_date BETWEEN ? AND ? AND t.status = 'approved'`).all(start, end);
     const projectIds = new Set(assignments.map((a) => a.project_id));
@@ -1252,6 +1252,21 @@ function createApp(db, opts = {}) {
     db.prepare('DELETE FROM crew_request_slots WHERE id = ?').run(slot.id);
     audit(req, 'cancel_trade', 'crew_request', slot.id, { trade: slot.trade, date: slot.work_date });
     res.json({ ok: true });
+  });
+
+  // Reorder the name cards in one job's day (drag and drop on the schedule). ids = the cell's cards in the new order.
+  // Only the display order changes, so nothing goes back for approval.
+  api.post('/assignments/reorder', canSchedule, (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((x) => int(x)).filter((x) => x) : [];
+    if (!ids.length || ids.length > 200) throw bad('Send the cards in their new order.');
+    const rows = ids.map((id) => db.prepare('SELECT id, project_id, work_date FROM assignments WHERE id = ?').get(id));
+    if (rows.some((r) => !r)) throw new HttpError(404, 'One of those cards is no longer on the schedule.');
+    if (rows.some((r) => r.project_id !== rows[0].project_id || r.work_date !== rows[0].work_date)) throw bad('Cards can only be reordered within one job and day.');
+    assertCanEdit(req, rows[0].project_id);
+    const upd = db.prepare('UPDATE assignments SET sort_order = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try { ids.forEach((id, i) => upd.run(i + 1, id)); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ ok: true, count: ids.length });
   });
 
   api.post('/assignments/approve', need('schedule', 3), (req, res) => {

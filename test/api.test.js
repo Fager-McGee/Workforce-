@@ -668,3 +668,22 @@ test('trade requests: a superintendent asks for "2 carpenters", the manager fill
   assert.equal((await boss('GET', '/requests')).body.open_slots.length, 0);
   void c2;
 });
+
+test('name cards can be reordered within a job day and moved to another day', async () => {
+  const day = '2026-03-09'; const next = '2026-03-10';
+  const r = await boss('POST', '/assignments', { project_id: p1, employee_ids: [e1, e2], dates: [day], planned_hours: 8 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const ids = r.body.created;
+  const order = (s) => s.assignments.filter((a) => a.project_id === p1 && a.work_date === day).map((a) => a.id);
+  // Put the second card first
+  const want = [ids[1], ids[0]];
+  assert.equal((await boss('POST', '/assignments/reorder', { ids: want })).status, 200);
+  assert.deepEqual(order((await boss('GET', `/schedule?start=${day}`)).body), want);
+  // Cards from different days can't be reordered together; field logins can't reorder
+  const moved = await boss('PUT', `/assignments/${ids[0]}`, { work_date: next });
+  assert.equal(moved.status, 200);
+  assert.equal((await boss('POST', '/assignments/reorder', { ids })).status, 400);
+  assert.equal((await field('POST', '/assignments/reorder', { ids: [ids[1]] })).status, 403);
+  const s = (await boss('GET', `/schedule?start=${day}`)).body;
+  assert.equal(s.assignments.find((a) => a.id === ids[0]).work_date, next);
+});
