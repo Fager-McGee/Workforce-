@@ -487,6 +487,10 @@ function migrate(db) {
   if (!db.prepare('PRAGMA table_info(employees)').all().some((c) => c.name === 'pto_tier')) {
     db.exec('ALTER TABLE employees ADD COLUMN pto_tier INTEGER;');
   }
+  // Order of name cards within a job's day on the schedule (drag to reorder). Null = default (by name).
+  if (!db.prepare('PRAGMA table_info(assignments)').all().some((c) => c.name === 'sort_order')) {
+    db.exec('ALTER TABLE assignments ADD COLUMN sort_order INTEGER;');
+  }
   if (version < 12 && version > 0) {
     db.exec("UPDATE settings SET value = '56' WHERE key = 'staff_pto_default_hours' AND value IN ('0', '');");
   }

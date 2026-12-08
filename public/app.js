@@ -408,6 +408,7 @@ async function renderSchedule(page) {
       ${offPend ? `<div class="stat warn click" data-act="requests3"><div class="v">${offPend}</div><div class="l">Time-off requests</div></div>` : ''}
     </div>
     ${canSchedule() ? `<div class="legend small"><span class="chip mini approved">✓ Approved</span><span class="chip mini pending">Pending approval</span><span class="chip mini rejected">✕ Rejected</span><span class="chip mini verified">✓✓ Hours verified</span>
+      ${S.view === 'project' ? '<span class="muted">Drag a name card to another day, or up and down to change the order.</span>' : ''}
       ${canSchedule() && !isMgr() ? `<span class="muted">You can request crew on the jobs where you are the ${S.user.is_pm ? 'project manager' : 'superintendent'}. The workforce manager approves them.</span>` : ''}</div>` : ''}
     ${canSchedule() && !isMgr() && appr.rejected + rejSlots ? `<div class="alert warn-box"><b>${appr.rejected + rejSlots} request${appr.rejected + rejSlots > 1 ? 's were' : ' was'} rejected this week.</b> Click a struck-through name, or <button class="link" data-act="requests2">see the reasons</button>.</div>` : ''}
     ${overDay.length ? `<div class="alert warn-box"><b>⚠ Over ${fmtH(t.warn_daily_hours || 8)} hours in a day:</b> ${overDay.slice(0, 12).map((o) => {
@@ -502,7 +503,11 @@ function overDayMap() {
 const holidayOn = (day) => S.sched?.holidays?.[day];
 const holTag = (day) => (holidayOn(day) ? `<div class="hol-tag" title="Union holiday">${esc(holidayOn(day))}</div>` : '');
 
-function chip(a, label) {
+// Name cards on the By Project board can be dragged to another day (or job) and up/down within a day.
+// Verified hours and time-card rows stay put.
+const canDragAsg = (a) => canSchedule() && canEditProject(a.project_id) && a.status === 'scheduled' && a.source !== 'timecard';
+
+function chip(a, label, drag = false) {
   const hrs = a.source === 'timecard' ? `<span class="hr" title="Worked but not scheduled – from time card">${fmtH(a.actual_hours)}h TC</span>`
     : a.planned_hours !== 8 ? `<span class="hr">${fmtH(a.planned_hours)}h</span>` : '';
   const dayTotal = S.sched ? overDayMap()[`${a.employee_id}|${a.work_date}`] : null;
@@ -515,7 +520,7 @@ function chip(a, label) {
       : `\nApproved${a.approved_by_name ? ' by ' + a.approved_by_name : ''}`;
   const title = `${fullName(a)} – ${a.trade || ''} ${a.classification || ''}\n${a.job_number} ${a.project_name}\n${fmtH(a.planned_hours)} hrs${dayTotal ? ` (${fmtH(dayTotal)} hrs total this day)` : ''}${a.task ? '\n' + a.task : ''}${a.status !== 'scheduled' ? '\nVerified: ' + fmtH(a.actual_hours) + ' hrs' : ''}${apText}`;
   const clickable = canSchedule();
-  return `<div class="chip ${st} ap-${ap} ${over && ap !== 'rejected' ? 'over' : ''} ${clickable ? 'can' : ''}" data-aid="${a.id}" title="${esc(title)}" style="border-left-color:${esc(a.color || '#F15A22')}">
+  return `<div class="chip ${st} ap-${ap} ${over && ap !== 'rejected' ? 'over' : ''} ${clickable ? 'can' : ''}" data-aid="${a.id}" ${drag ? 'draggable="true" data-move="1"' : ''} title="${esc(title)}${drag ? '\n(Drag to another day, or up or down to reorder)' : ''}" style="border-left-color:${esc(a.color || '#F15A22')}">
     <span class="nm">${label ? esc(label) : `<span class="nm-s">${esc(shortName(a))}</span><span class="nm-f">${esc(fullName(a))}</span>`}</span>${hrs}${ap !== 'rejected' ? over : ''}${apMark}</div>`;
 }
 
@@ -558,9 +563,9 @@ function projectBoard() {
         ${d.days.map((day, i) => {
           const list = byCell[`${p.id}|${day}`] || [];
           const ct = pt.days[day];
-          return `<td class="${isWeekend(i) ? 'weekend' : ''} ${day === today ? 'today' : ''} ${holidayOn(day) ? 'holiday' : ''}">
+          return `<td class="${isWeekend(i) ? 'weekend' : ''} ${day === today ? 'today' : ''} ${holidayOn(day) ? 'holiday' : ''}" ${canEditProject(p.id) ? `data-cell="${p.id}|${day}"` : ''}>
             ${ct ? `<div class="cell-tot"><span>${ct.headcount} ppl</span><span>${fmtH(ct.hours)} h</span></div>` : ''}
-            ${list.map((a) => chip(a)).join('')}${slotChips(p.id, day)}
+            ${list.map((a) => chip(a, null, canDragAsg(a))).join('')}${slotChips(p.id, day)}
             ${canEditProject(p.id) ? `<button class="add-btn" data-add="${p.id}|${day}">+</button>` : ''}
           </td>`;
         }).join('')}
@@ -791,9 +796,60 @@ function dispatchBoard(el) {
   });
 }
 
+// Drag and drop on the By Project board: drop a name card on another day (or job) to move it, or between
+// cards to set the order. The orange line shows where it will land.
+function bindCardMoves(el) {
+  let drag = null;
+  const marker = document.createElement('div'); marker.className = 'drop-marker';
+  const cardsIn = (td) => $$('.chip[data-aid]', td).filter((c) => !c.classList.contains('dragging'));
+  const clear = () => { if (marker.parentNode) marker.parentNode.removeChild(marker); $$('td.drop-ok', el).forEach((z) => z.classList.remove('drop-ok')); };
+  $$('.board .chip[data-move]', el).forEach((c) => {
+    c.addEventListener('dragstart', (e) => {
+      drag = { id: Number(c.dataset.aid), from: c.closest('td') ? c.closest('td').dataset.cell : '' };
+      e.dataTransfer.setData('text/plain', String(drag.id)); e.dataTransfer.effectAllowed = 'move';
+      setTimeout(() => c.classList.add('dragging'), 0);
+    });
+    c.addEventListener('dragend', () => { c.classList.remove('dragging'); clear(); drag = null; });
+  });
+  $$('.board td[data-cell]', el).forEach((td) => {
+    td.addEventListener('dragover', (e) => {
+      if (!drag) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      $$('td.drop-ok', el).forEach((z) => { if (z !== td) z.classList.remove('drop-ok'); });
+      td.classList.add('drop-ok');
+      const cards = cardsIn(td);
+      const before = cards.find((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+      if (before) { if (marker.nextSibling !== before) td.insertBefore(marker, before); }
+      else if (cards.length) { const last = cards[cards.length - 1]; if (last.nextSibling !== marker) last.after(marker); }
+      else if (marker.parentNode !== td) td.insertBefore(marker, td.querySelector('.chip.slot, .add-btn'));
+    });
+    td.addEventListener('dragleave', (e) => { if (!td.contains(e.relatedTarget)) { td.classList.remove('drop-ok'); if (marker.parentNode === td) td.removeChild(marker); } });
+    td.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      if (!drag) return;
+      const { id, from } = drag; drag = null;
+      const order = [];
+      Array.from(td.children).forEach((n) => { if (n === marker) order.push(id); else if (n.matches && n.matches('.chip[data-aid]') && Number(n.dataset.aid) !== id) order.push(Number(n.dataset.aid)); });
+      if (!order.includes(id)) order.push(id);
+      clear();
+      const [pid, day] = td.dataset.cell.split('|');
+      try {
+        if (td.dataset.cell !== from) {
+          const r = await api('PUT', `/assignments/${id}`, { project_id: Number(pid), work_date: day });
+          toast(r.approval_status === 'pending' && !isMgr() ? 'Moved – sent for approval' : `Moved to ${dayLabel(day)}`);
+          if (r && r.warnings && r.warnings.length) toast(`⚠ ${r.warnings[0].message}`, true);
+        }
+        if (order.length > 1) await api('POST', '/assignments/reorder', { ids: order });
+      } catch (err) { toast(err.message, true); }
+      renderSchedule($('#page'));
+    });
+  });
+}
+
 function bindBoard(el) {
   $$('[data-day]', el).forEach((b) => (b.onclick = () => { S.dayIdx = Number(b.dataset.day); drawBoard(); }));
   if (!canSchedule()) return;
+  bindCardMoves(el);
   $$('[data-add]', el).forEach((b) => (b.onclick = () => { const [pid, day] = b.dataset.add.split('|'); assignModal({ project_id: Number(pid), dates: [day] }); }));
   $$('[data-aid]', el).forEach((c) => (c.onclick = (ev) => { ev.stopPropagation(); editAssignmentModal(S.sched.assignments.find((a) => a.id === Number(c.dataset.aid))); }));
   $$('[data-slot]', el).forEach((c) => (c.onclick = (ev) => { ev.stopPropagation(); slotModal(c.dataset.slot); }));
