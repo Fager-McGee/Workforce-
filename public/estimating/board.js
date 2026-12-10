@@ -478,6 +478,40 @@
   function resNum(b, k, lbl, box) { const i = el('input'); i.type = 'number'; i.min = '1'; i.step = '1'; i.id = k + '-' + b._id; i.value = b[k] > 0 ? b[k] : ''; i.disabled = !S.canWrite; i.addEventListener('change', () => { const v = i.value === '' ? null : Math.round(Number(i.value)); saveBid(b._id, { [k]: v > 0 ? v : null }, box); }); return resField(lbl, i); }
   function resText(b, k, lbl, box, list) { const i = el('input'); i.type = 'text'; i.maxLength = 120; i.id = k + '-' + b._id; i.value = b[k] || ''; i.disabled = !S.canWrite; if (list) i.setAttribute('list', list); i.addEventListener('change', () => { let v = i.value.trim(); if (list === 'dl-comp' && v) { v = isUs(v) ? 'Fager-McGee' : canonComp(v); i.value = v; learnComps([v]); } saveBid(b._id, { [k]: v }, box); }); return resField(lbl, i); }
   function resSelect(b, k, lbl, opts, box) { const s = el('select'); s.id = k + '-' + b._id; s.disabled = !S.canWrite; const o0 = el('option', null, '— choose —'); o0.value = ''; s.appendChild(o0); const all = opts.slice(); if (b[k] && !all.includes(b[k])) all.push(b[k]); all.forEach(v => { const o = el('option', null, v); o.value = v; if (b[k] === v) o.selected = true; s.appendChild(o); }); s.addEventListener('change', () => saveBid(b._id, { [k]: s.value }, box)); return resField(lbl, s); }
+  // ---- Bid-day pricing: OH&P, supervision time against the job's length, and sub coverage ----
+  // All optional, so bids logged before these fields existed still save and show as before.
+  const LEVEL_OPTS = ['Yes', 'No'];
+  const numOrNull = (v) => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[%,\s]/g, '')); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+  const fmtNum = (v) => (v == null || v === '' || !isFinite(Number(v))) ? '' : String(Math.round(Number(v) * 100) / 100);
+  function bidDayText(b) {
+    const bits = [];
+    if (b.ohp_pct != null && b.ohp_pct !== '') bits.push('OH&P ' + fmtNum(b.ohp_pct) + '%');
+    if (b.gc_months > 0 || b.proj_months > 0) bits.push('Supervision ' + (b.gc_months > 0 ? fmtNum(b.gc_months) : '?') + (b.proj_months > 0 ? ' of ' + fmtNum(b.proj_months) : '') + ' months');
+    if (b.sub_bids > 0) bits.push(b.sub_bids + ' sub bid' + (b.sub_bids === 1 ? '' : 's'));
+    if (b.leveling === 'Yes') bits.push('Leveled'); else if (b.leveling === 'No') bits.push('Not leveled');
+    if (b.sub_note) bits.push('Subs: ' + b.sub_note);
+    return bits.join(' · ');
+  }
+  // Inputs for the results editor; read() returns the patch, or a message when a value will not save.
+  function bidDayInputs(b, id) {
+    const g = el('div', 'resgrid');
+    const mk = (k, lbl, ph) => { const i = el('input'); i.type = 'text'; i.inputMode = 'decimal'; i.id = 'res-' + k + '-' + id; i.placeholder = ph; i.value = fmtNum(b[k]); g.appendChild(resField(lbl, i)); return i; };
+    const ohp = mk('ohp_pct', 'OH&P %', 'e.g. 8.5');
+    const gcm = mk('gc_months', 'Supervision (months)', 'e.g. 10');
+    const pm = mk('proj_months', 'Project duration (months)', 'e.g. 12');
+    const sb = mk('sub_bids', 'Sub bids received', 'Count, all trades');
+    const lv = el('select'); lv.id = 'res-leveling-' + id; [''].concat(LEVEL_OPTS).forEach(v => { const o = el('option', null, v || '— not set —'); o.value = v; if ((b.leveling || '') === v) o.selected = true; lv.appendChild(o); }); g.appendChild(resField('Leveling sheet', lv));
+    const sn = el('input'); sn.type = 'text'; sn.maxLength = 200; sn.id = 'res-sub_note-' + id; sn.placeholder = 'Thin trades, e.g. 1 roofer, no masonry'; sn.value = b.sub_note || ''; g.appendChild(resField('Sub coverage note', sn, true));
+    const read = () => {
+      const p = { ohp_pct: numOrNull(ohp.value), gc_months: numOrNull(gcm.value), proj_months: numOrNull(pm.value), sub_bids: numOrNull(sb.value), leveling: lv.value, sub_note: sn.value.trim() };
+      if (Number.isNaN(p.ohp_pct) || p.ohp_pct > 100) return 'Enter OH&P as a percent, like 8.5.';
+      if (Number.isNaN(p.gc_months) || Number.isNaN(p.proj_months)) return 'Enter months as a number, like 10 or 10.5.';
+      if (Number.isNaN(p.sub_bids)) return 'Enter sub bids received as a count, like 34.';
+      if (p.sub_bids != null) p.sub_bids = Math.round(p.sub_bids);
+      return p;
+    };
+    return { node: g, read };
+  }
   function resultsBlock(b) {
     const id = b._id, st = statusOf(b);
     const box = el('div', 'res'); const head = el('div', 'reshead');
@@ -654,6 +688,7 @@
     }
     const extra = [b.loss_reason ? 'Reason: ' + b.loss_reason : '', b.job_no ? 'Job #' + b.job_no : '', b.final_contract ? 'Contract ' + money(b.final_contract) : ''].filter(Boolean);
     if (extra.length) box.appendChild(el('span', 'fv', extra.join(' · ')));
+    { const dt = bidDayText(b); if (dt) box.appendChild(el('span', 'fv', 'Bid day: ' + dt)); }
     const btn = el('button', 'btn sec', s.our ? 'Edit results' : 'Log results'); btn.type = 'button'; btn.disabled = !S.canWrite;
     btn.addEventListener('click', () => { S.resEdit = id; S.resDraft = null; if (document.activeElement) document.activeElement.blur(); S.tableStale = false; renderTable(); setTimeout(() => { const x = document.getElementById('resamt-' + id + '-0'); if (x) x.focus(); }, 0); });
     const row = el('div', 'row'); row.appendChild(btn); box.appendChild(row);
@@ -680,6 +715,8 @@
     const syncF = () => { const v = oc.value; D.out = v; lrF.hidden = !(v === 'Lost' || v === 'No award'); jobF.hidden = v !== 'Won'; conF.hidden = v !== 'Won'; };
     oc.addEventListener('change', syncF); syncF();
     w.appendChild(top);
+    w.appendChild(el('span', 'fl', 'Bid day (optional): our OH&P, supervision time against the job length, and how many sub bids we had.'));
+    const bd = bidDayInputs(b, id); w.appendChild(bd.node);
     // Alternates for this job (none is fine). Amounts go in the bidder grid below; type deducts with a minus.
     w.appendChild(el('span', 'fl', 'Alternates: add one per alternate on the bid form (skip if the job had none). Tick Accepted for the ones the owner took.'));
     const altBox = el('div', 'altdefs');
@@ -761,8 +798,10 @@
         .sort((a, z) => awardOf(a, acc) - awardOf(z, acc));
       const usI = clean.findIndex(r => isUs(r.name));
       if (usI < 0) { msg.className = 'msg err'; msg.textContent = 'Enter the Fager-McGee bid amount.'; return; }
+      const day = bd.read(); if (typeof day === 'string') { msg.className = 'msg err'; msg.textContent = day; return; }
       const nV = Math.round(Number(nIn.value)) || 0, rV = Math.round(Number(rIn.value)) || 0, conV = parseMoney(con.value);
       const patch = { status: oc.value, res_bids: clean, alternates: altDefs, res_tab: '', res_our_bid: awardOf(clean[usI], acc), res_low: awardOf(clean[0], acc), res_low_bidder: clean[0].name, res_bidders: Math.max(clean.length, nV), res_rank: Math.max(usI + 1, rV), loss_reason: (oc.value === 'Lost' || oc.value === 'No award') ? lr.value : '', job_no: oc.value === 'Won' ? job.value.trim() : (b.job_no || ''), final_contract: oc.value === 'Won' && conV > 0 ? conV : (b.final_contract || null), res_logged_at: new Date().toISOString() };
+      Object.assign(patch, day);
       save.disabled = true;
       try { await S.db.doc('bids/' + id).update(patch); learnComps(clean.map(r => r.name)); S.resEdit = null; S.resDraft = null; if (document.activeElement) document.activeElement.blur(); S.tableStale = false; renderTable(); renderResults(); }
       catch (e) { save.disabled = false; writeFailed(e); }
@@ -821,6 +860,7 @@
      ['FM was low', rows.filter(r => r.s.rank === 1).length + ' of ' + rows.filter(r => r.s.rank).length, 'Bids with a known place'],
      ['Avg. over low', pct(avg(behind.map(r => r.s.overPct))), near + ' near miss' + (near === 1 ? '' : 'es') + ' within 3%'],
      ['Left on the table', pct(avg(lows.map(r => r.s.gap2Pct))), 'Avg. gap to 2nd when we were low'],
+     ['OH&P won / lost', (() => { const o = (l) => avg(l.filter(r => r.b.ohp_pct != null && r.b.ohp_pct !== '' && isFinite(r.b.ohp_pct)).map(r => Number(r.b.ohp_pct))); const a = o(won), z = o(lost); return a == null && z == null ? '—' : pct(a) + ' / ' + pct(z); })(), rows.filter(r => r.b.ohp_pct != null && r.b.ohp_pct !== '').length + ' bids with OH&P logged'],
      ['Still to log', pending, passed + ' passed (no-bid) not counted']].forEach(([l, v, sub]) => { const d = el('div', 'tile'); d.appendChild(el('span', 'lbl', l)); d.appendChild(el('span', 'num', String(v))); d.appendChild(el('span', 'sub', sub)); t.appendChild(d); });
     const tb = $('#hist-body'); tb.textContent = '';
     if (!rows.length) { const tr = el('tr'); const td = el('td', null, S.loaded ? 'No bids match these filters.' : 'Loading…'); td.colSpan = 11; tr.appendChild(td); tb.appendChild(tr); }
@@ -941,8 +981,8 @@
   async function downloadCsv() {
     const rows = histRows();
     const q = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = ['Bid date', 'Folder', 'Project', 'Owner', 'Sector', 'Delivery', 'Estimators', 'Our bid', 'Low bid', 'Low bidder', 'Our place', 'Bidders', '% over low', 'Gap to 2nd %', 'Outcome', 'Loss reason', 'Foundation job #', 'Contract', 'All bids', 'Ranked on', 'Alternates'];
-    const lines = [head.join(',')].concat(rows.map(({ b, s }) => [b.bid_date, b.id || b._id, b.project, b.owner, b.sector, b.delivery, teamOf(b).join('; '), s.our || '', s.low || '', s.lowName, s.rank || '', s.n || '', s.overPct != null ? s.overPct.toFixed(2) : '', s.gap2Pct != null ? s.gap2Pct.toFixed(2) : '', outcomeOf(b, s), b.loss_reason, b.job_no, b.final_contract || '', s.rows.map(r => r.name + ' ' + r.amount).join('; '), s.acc.length ? 'Base + ' + s.acc.map(i => altLabel(s.alts[i], i)).join(', ') : 'Base', altCsv(s)].map(q).join(',')));
+    const head = ['Bid date', 'Folder', 'Project', 'Owner', 'Sector', 'Delivery', 'Estimators', 'Our bid', 'Low bid', 'Low bidder', 'Our place', 'Bidders', '% over low', 'Gap to 2nd %', 'Outcome', 'Loss reason', 'Foundation job #', 'Contract', 'All bids', 'Ranked on', 'Alternates', 'OH&P %', 'Supervision months', 'Project months', 'Sub bids received', 'Leveling sheet', 'Sub coverage note'];
+    const lines = [head.join(',')].concat(rows.map(({ b, s }) => [b.bid_date, b.id || b._id, b.project, b.owner, b.sector, b.delivery, teamOf(b).join('; '), s.our || '', s.low || '', s.lowName, s.rank || '', s.n || '', s.overPct != null ? s.overPct.toFixed(2) : '', s.gap2Pct != null ? s.gap2Pct.toFixed(2) : '', outcomeOf(b, s), b.loss_reason, b.job_no, b.final_contract || '', s.rows.map(r => r.name + ' ' + r.amount).join('; '), s.acc.length ? 'Base + ' + s.acc.map(i => altLabel(s.alts[i], i)).join(', ') : 'Base', altCsv(s), fmtNum(b.ohp_pct), fmtNum(b.gc_months), fmtNum(b.proj_months), b.sub_bids || '', b.leveling || '', b.sub_note || ''].map(q).join(',')));
     const dl = await claude.use('downloads');
     if (!dl) { showBanner('Downloads are not available in this view.'); return; }
     try { await dl.save({ filename: 'FM Bid Results ' + todayIso + '.csv', data: new Blob([lines.join('\n')], { type: 'text/csv' }) }); } catch (e) {}

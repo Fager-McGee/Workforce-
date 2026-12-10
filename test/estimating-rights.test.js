@@ -190,3 +190,27 @@ test('Microsoft 365 email carries the backup as a file attachment', async () => 
   await n.send({ to: 'a@example.com', subject: 's', text: 'x', attachments: [{ filename: 'b.db.gz', content: Buffer.from('hello'), contentType: 'application/gzip' }] });
   assert.deepEqual(body.message.attachments, [{ '@odata.type': '#microsoft.graph.fileAttachment', name: 'b.db.gz', contentType: 'application/gzip', contentBytes: Buffer.from('hello').toString('base64') }]);
 });
+
+test('bid-day pricing fields are optional and guarded like results', async () => {
+  const sched = await login('sched'); const hist = await login('hist'); const boss = await login('boss');
+  // A bid saved the old way (no bid-day fields) still saves and reads back unchanged.
+  assert.equal((await sched('PUT', '/estimating/store/bids/BD1', bid('BD1'))).status, 200);
+  assert.equal((await hist('PATCH', '/estimating/store/bids/BD1', { status: 'Lost', res_our_bid: 1200000, res_low: 1100000 })).status, 200);
+  const old = (await hist('GET', '/estimating/store/bids/BD1')).body.data;
+  assert.equal(old.ohp_pct, undefined); assert.equal(old.res_low, 1100000);
+  // Results rights can log OH&P, supervision against the job length, and sub coverage.
+  const day = { ohp_pct: 8.5, gc_months: 10, proj_months: 12, sub_bids: 34, leveling: 'Yes', sub_note: '1 roofer' };
+  assert.equal((await hist('PATCH', '/estimating/store/bids/BD1', day)).status, 200);
+  const got = (await hist('GET', '/estimating/store/bids/BD1')).body.data;
+  for (const [k, v] of Object.entries(day)) assert.equal(got[k], v);
+  // Schedule-only rights can't change them, but re-sending them blank on an older bid is not a change.
+  const r = await sched('PATCH', '/estimating/store/bids/BD1', { ohp_pct: 12 });
+  assert.equal(r.status, 403); assert.deepEqual(r.body.pages, ['Bid Results & History']);
+  assert.equal((await sched('PUT', '/estimating/store/bids/BD2', bid('BD2'))).status, 200);
+  assert.equal((await sched('PATCH', '/estimating/store/bids/BD2', { ohp_pct: null, sub_note: '', notes: 'x' })).status, 200);
+  // The history import carries them straight into the bid.
+  const imp = await boss('POST', '/estimating/import', { docs: [{ coll: 'bids', id: 'hist-BD3', data: { project: 'Imported', status: 'Won', bid_date: '2025-05-01', res_our_bid: 900000, ohp_pct: 10, gc_months: 6 } }] });
+  assert.equal(imp.status, 200);
+  const d3 = (await boss('GET', '/estimating/store/bids/hist-BD3')).body.data;
+  assert.equal(d3.ohp_pct, 10); assert.equal(d3.gc_months, 6);
+});
