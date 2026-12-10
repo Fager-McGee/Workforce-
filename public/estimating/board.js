@@ -57,7 +57,8 @@
   function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.hidden = false; }
   function writeFailed(e) {
     const code = e && e.code;
-    if (code === 'invalid_argument') { S.canWrite = false; showBanner('You can view this board but not edit it. Ask the Workforce Manager for access.'); renderAll(); }
+    if (code === 'invalid_argument' && e.pages) { showBanner(e.message); renderAll(); }
+    else if (code === 'invalid_argument') { S.canWrite = false; showBanner('You can view this board but not edit it. Ask the Workforce Manager for access.'); renderAll(); }
     else if (code === 'quota_exceeded') showBanner('The board is out of storage space. Ask Claude to clean it up.');
     else showBanner('That change did not save. Check your connection and try again.');
   }

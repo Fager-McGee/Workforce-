@@ -14,6 +14,8 @@ let server; let base; let root;
 before(async () => {
   const add = conn.prepare('INSERT INTO users (username, name, password_hash, role) VALUES (?, ?, ?, ?)');
   for (const [u, n, r] of [['boss', 'Boss', 'admin'], ['est', 'Andrew Speraneo', 'office'], ['om', 'Office Manager', 'office_admin'], ['super', 'Super', 'super'], ['field', 'Field', 'viewer']]) add.run(u, n, auth.hashPassword('password1'), r);
+  // Estimators edit the board through a saved Estimator grid; logins never set up can only view it.
+  conn.prepare("UPDATE users SET permissions = ?, perm_template = 'estimator' WHERE username = 'est'").run(JSON.stringify(require('../server/perms').TEMPLATES.estimator.perm));
   const emp = conn.prepare("INSERT INTO employees (first_name, last_name, employee_type, department, active) VALUES (?, ?, 'staff', ?, 1)");
   const a = Number(emp.run('Andrew', 'Speraneo', 'Estimating').lastInsertRowid);
   emp.run('Adam', 'Macfarlane', 'Pre-Con');

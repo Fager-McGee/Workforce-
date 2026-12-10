@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const db = require('./db');
 const auth = require('./auth');
 const { createApp } = require('./app');
+const { startBackupSchedule } = require('./backup');
 
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, '..', 'data', 'workforce.db');
 const PORT = Number(process.env.PORT) || 3000;
@@ -25,3 +26,5 @@ if (!conn.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
 
 const app = createApp(conn, { secureCookies: process.env.NODE_ENV === 'production' });
 app.listen(PORT, () => console.log(`Workforce Scheduler running on http://localhost:${PORT}  (db: ${DB_FILE})`));
+// Daily backup by email; off until BACKUP_EMAIL_TO is set (see server/backup.js).
+startBackupSchedule(conn, app.locals.notifier);

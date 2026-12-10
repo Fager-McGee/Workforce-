@@ -11,6 +11,7 @@ const { holidaysForYear, holidayMap } = require('./holidays');
 const leavePolicy = require('./leavepolicy');
 const { mountEstimating } = require('./estimating');
 const perms = require('./perms');
+const backup = require('./backup');
 
 class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -2301,8 +2302,17 @@ function createApp(db, opts = {}) {
     res.download(file, `workforce-backup-${new Date().toISOString().slice(0, 10)}.db`, () => require('node:fs').rm(file, { force: true }, () => {}));
   });
 
+  // Automatic daily backup by email (server/backup.js): status, and send one now.
+  const backupEnv = opts.backupEnv || process.env;
+  api.get('/backup/status', adminOnly, (_req, res) => res.json(backup.backupStatus(db, notifier, backupEnv)));
+  api.post('/backup/run', adminOnly, async (req, res) => {
+    try { await backup.runBackup(db, notifier, backupEnv); } catch (e) { throw bad(`Backup not sent: ${e.message}`); }
+    audit(req, 'backup', 'database', null, { emailed: true });
+    res.json(backup.backupStatus(db, notifier, backupEnv));
+  });
+
   // ---- Estimating: possible bids, Go / No-Go scorecard ------------------------------
-  mountEstimating(api, db, { audit, bad, num, int, HttpError, adminOnly: need('est_gng', 3), importOnly: need('est_schedule', 3) });
+  mountEstimating(api, db, { audit, bad, num, int, HttpError, adminOnly: need('est_gng', 3), importOnly: need('est_schedule', 3), appAdmin: adminOnly });
 
   app.use('/api', api);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
@@ -2333,6 +2343,7 @@ function createApp(db, opts = {}) {
     res.status(status).json({ error: status >= 500 ? 'Something went wrong.' : err.message, ...(err.extra || {}) });
   });
 
+  app.locals.notifier = notifier;
   return app;
 }
 

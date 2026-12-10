@@ -1,8 +1,10 @@
 'use strict';
 // Per-user permissions, Procore style: each tool is None / Read only / Standard / Admin.
 // A login's grid is stored in users.permissions (JSON). Logins without a saved grid get one
-// worked out from their role and flags, exactly matching what they could do before grids
-// existed, so nobody gains or loses access until someone edits their permissions.
+// worked out from their role and flags, matching what they could do before grids existed,
+// with one exception: Estimating. Those logins can view the three Estimating pages but not
+// change them (bid results, decisions and amounts stay safe from logins nobody set up on
+// purpose). Save an Estimator (or other) grid for anyone who should edit the bid board.
 
 const LEVELS = ['None', 'Read only', 'Standard', 'Admin'];
 
@@ -59,11 +61,11 @@ function legacy(u) {
   else if (u.role === 'viewer') Object.assign(p, { schedule: 1, records: 1, projects: 1, employees: 1, timeoff: 1 });
   else if (u.role === 'office_admin') {
     const sees = u.can_view_schedule ? 1 : 0;
-    Object.assign(p, { schedule: sees, records: sees, projects: sees, employees: 2, verify: 3, timeoff: 3, est_schedule: 2, est_gng: 2, est_history: 2 });
+    Object.assign(p, { schedule: sees, records: sees, projects: sees, employees: 2, verify: 3, timeoff: 3, est_schedule: 1, est_gng: 1, est_history: 1 });
   } else if (u.role === 'office') {
     if (isPm) Object.assign(p, { schedule: 2, records: 1, projects: 3, employees: 1 });
     else if (u.can_view_schedule) Object.assign(p, { schedule: 1, records: 1, projects: 1, employees: 1 });
-    Object.assign(p, { timeoff: 1, est_schedule: 2, est_gng: 2, est_history: 2 });
+    Object.assign(p, { timeoff: 1, est_schedule: 1, est_gng: 1, est_history: 1 });
   }
   if (payroll) { p.payroll = 3; p.verify = 3; }
   return p;
