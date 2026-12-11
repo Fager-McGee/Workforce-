@@ -142,7 +142,9 @@ const canEstimateUser = (u) => estLvl(u) >= 1;
 // out from the fields a save changes which page's edit right (Standard or higher) it needs.
 const PAGE_LABEL = { est_schedule: 'Bid Board Schedule', est_gng: 'Go / No-Go', est_history: 'Bid Results & History' };
 const RESULT_FIELDS = new Set(['res_our_bid', 'res_low', 'res_low_bidder', 'res_bidders', 'res_rank', 'res_tab', 'res_bids', 'alternates',
-  'loss_reason', 'job_no', 'final_contract', 'res_logged_at']);
+  'loss_reason', 'job_no', 'final_contract', 'res_logged_at',
+  // Bid-day pricing (all optional): OH&P %, supervision months against project months, sub coverage.
+  'ohp_pct', 'gc_months', 'proj_months', 'sub_bids', 'leveling', 'sub_note']);
 const DECISION_FIELDS = new Set(['scorecard', 'score_notes', 'decision', 'decision_score', 'decision_note', 'decided_by', 'decided_at', 'nobid_reasons']);
 const PASS_FIELDS = new Set(['nobid_reason', 'nobid_by', 'passed_winner', 'passed_amount']); // no-bid details: Go / No-Go or Results
 const RESULT_STATUSES = new Set(['Won', 'Lost', 'No award', 'Cancelled', 'Rebid']);
