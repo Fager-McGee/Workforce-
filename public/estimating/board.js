@@ -190,7 +190,11 @@
   const isPassed = (b) => !!b && statusOf(b) === 'Passed';
   // Finished = won / lost / no award / cancelled / rebid with the results logged. These drop off the
   // schedule and calendar on their own (they live in Bid Results & History); "Show finished bids" brings them back.
-  const isFinished = (b) => !!b && FINAL_ST.has(statusOf(b)) && resultsDone(b);
+  // Off the schedule: results fully logged, or any submitted / decided bid whose bid day is more than 30 days back
+  // (old history stays in Bid Results & History, where missing numbers can still be filled in).
+  const staleIso = (() => { const d = parse(todayIso); d.setUTCDate(d.getUTCDate() - 30); return iso(d); })();
+  const isOldResult = (b) => !!b && RESULT_ST.has(statusOf(b)) && !!b.bid_date && b.bid_date < staleIso;
+  const isFinished = (b) => !!b && ((FINAL_ST.has(statusOf(b)) && resultsDone(b)) || isOldResult(b));
   const offSchedule = (b) => isPassed(b) || (!S.showFinished && isFinished(b));
   function calEvents() {
     const hidden = S.bids.filter(offSchedule);
