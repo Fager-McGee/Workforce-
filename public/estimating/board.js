@@ -219,12 +219,24 @@
     ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].forEach(d => box.appendChild(el('div', 'dow', d)));
     const evsAll = calEvents();
     const ds = evsAll.map(e => e.date).filter(Boolean).sort(); if (!ds.length) return;
-    let w = parse(monday(ds[0] < todayIso ? ds[0] : todayIso)); const last = parse(monday(ds[ds.length - 1])); const wks = [];
+    // Start at the current month; earlier months only when asked ("Earlier months" button).
+    const monthStart = todayIso.slice(0, 8) + '01';
+    const earliest = ds[0] < monthStart ? ds[0] : monthStart;
+    const pastMonths = new Set(ds.filter(x => x < monthStart).map(x => x.slice(0, 7))).size;
+    let w = parse(monday(S.calPast ? earliest : monthStart)); const last = parse(monday(ds[ds.length - 1] > todayIso ? ds[ds.length - 1] : todayIso)); const wks = [];
     while (w <= last) { wks.push(iso(w)); w.setUTCDate(w.getUTCDate() + 7); }
     const byDay = new Map(); evsAll.forEach(r => { if (!byDay.has(r.date)) byDay.set(r.date, []); byDay.get(r.date).push(r); });
     const byProj = new Map(S.bids.map(b => [b.project, b])); const byId = new Map(S.bids.map(b => [b._id, b]));
     let total = 0;
     const seenMonths = new Set(); const jump = $('#monthjump'); jump.textContent = ''; let curBand = null;
+    // The first week can start in last month (e.g. Mon Nov 30 for Dec 1); keep it under this month's heading.
+    if (!S.calPast) { const pm = parse(monthStart); pm.setUTCDate(0); seenMonths.add(monthKey(pm)); }
+    if (pastMonths || S.calPast) {
+      const pb = el('button', 'chip' + (S.calPast ? '' : ' muted'), S.calPast ? 'Hide earlier months' : '◂ Earlier months (' + pastMonths + ')'); pb.type = 'button';
+      pb.title = S.calPast ? 'Start the calendar at this month again' : 'Show the months before this one';
+      pb.addEventListener('click', () => { S.calPast = !S.calPast; renderCal(); });
+      jump.appendChild(pb);
+    }
     const bidsByMonth = {}; S.bids.forEach(b => { if (b.bid_date && !CLOSED.has(statusOf(b)) && !isLead(b)) { const k = b.bid_date.slice(0, 7); bidsByMonth[k] = (bidsByMonth[k] || 0) + 1; } });
     wks.forEach((wk, wi) => {
       newMonthsInWeek(wk, seenMonths).forEach(md => {
