@@ -25,7 +25,8 @@ A web app for scheduling field staff by project. It works in any browser on a co
 | **Union holidays** | Automatic | New Year's, Memorial Day, Independence Day, Labor Day, Veterans Day, Thanksgiving and Christmas are greyed out on the schedule and the Time Off calendar (Saturday holidays observed Friday, Sunday holidays Monday). Scheduling on one is saved with a warning; Mon–Fri and work-days-only time off skip them. |
 | **Project managers** | Project managers | A login linked to an employee whose Type is Project Manager can request crew and trades on the jobs where they are the project manager (or superintendent), exactly like a superintendent: requests wait for the Workforce Manager's approval, and they get an email with the answer. They can also add and edit projects and change orders, import projects from a spreadsheet and run **Sync from Procore**. Deleting a project stays with the Workforce Manager. |
 | **Notifications** | Workforce Manager, Office Manager | New crew requests, trade requests and time-off requests show in the Requests count, and – once SMTP is set up (see below) – each one emails every Workforce Manager who has an email address and “Email me each new request” ticked. Office time-off requests email the Office Manager(s) instead (or the Workforce Manager if no Office Manager has an email). Employees with an email hear back when their time off is approved or rejected. Superintendents get one email when their crew or trade request is approved, filled or not approved (batched over about a minute, so approving a whole crew sends one email). |
-| **Admin** | Workforce Manager | Users and roles, payroll access, company settings, activity log (who changed what) and a one-click database backup. |
+| **Admin** | Workforce Manager | Users and roles, payroll access, company settings, activity log (who changed what, including every change to a bid's dollar amounts), deleted bids (restore) and database backups (one-click download, plus an automatic daily copy by email). |
+| **Estimating rights** | Per-page permissions | The three Estimating pages each guard their own part of a bid: results and award statuses (Won, Lost, No award, Cancelled, Rebid) need edit on **Bid Results & History**; the scorecard and Go / No-Go decisions (and Lead / Passed) need edit on **Go / No-Go**; pre-bid events and SharePoint settings need edit on **Bid Board Schedule**; other bid details need edit on Schedule or Go / No-Go. Deleting a bid needs the rights to everything in it. Logins whose permissions were never saved can view Estimating but not change it; save the Estimator template (Admin → Users → Permissions) for anyone who edits the board. |
 
 ## Help & user guide
 
@@ -55,7 +56,14 @@ The app is a single Node.js service with an embedded SQLite database file, so it
 Deploy the included `Dockerfile` to an Azure Web App for Containers. Mount Azure Files storage at `/data` and set `ADMIN_PASSWORD`. This keeps the app under your existing Microsoft tenant and makes it easier to add Microsoft sign-in later.
 
 ### Backups
-Go to **Admin → Settings → Download database backup**. It downloads one file that contains everything. Download one weekly, or set up an automated job that calls `/api/backup`. Render disks also keep daily snapshots.
+**Automatic (recommended):** set `BACKUP_EMAIL_TO` in Render → your service → Environment (the address that should get the file; use a mailbox only the people who manage the app can open). Once a day the app emails a compressed copy of the database through the email setup it already uses for notifications, so a copy lives off the Render disk. The copy leaves out sign-in sessions; it still holds pay rates and everything else. **Admin → Settings** shows when the last one went (or why it failed) and has **Send a backup now**. With Microsoft 365 email a backup can be up to about 2.9 MB compressed; the settings page says so if the database outgrows that.
+
+**By hand:** **Admin → Settings → Download database backup** downloads one file that contains everything. Render disks also keep daily snapshots.
+
+To restore, unzip the `.db.gz` file and put it in place of `/data/workforce.db` (stop the service first).
+
+### Deleted bids
+Deleting a bid on the bid board keeps a copy. **Admin → Deleted bids** lists them; **Restore** puts a bid back exactly as it was, with the pre-bid events deleted with it.
 
 ## Running locally
 
@@ -84,6 +92,8 @@ On first start with an empty database, an `admin` login is created. Its password
 | `TIMEOFF_FEED_TOKEN` | off | Turns on the read-only time-off feed `GET /api/feed/time-off` for outside dashboards (no login; send the token as `Authorization: Bearer …` or `?token=`). At least 16 characters. Optional `start`, `end`, `department=Estimating,Pre-Con`. Returns approved and pending days with name, department, type and hours only. The same token also turns on a read-only Claude connector at `/api/mcp/<token>` (add it in claude.ai as a custom connector; one tool, `get_time_off`) |
 | `MAIL_FROM` | `SMTP_USER` | From address, e.g. `Fager-McGee Workforce <workforce@fager-mcgee.com>` (required for Microsoft 365: the sending mailbox) |
 | `APP_URL` | request host | The app's address, used for the link in each email |
+| `BACKUP_EMAIL_TO` | off | Turns on the automatic daily backup: one address, or several separated by commas. Needs email (Microsoft 365 or SMTP) set up |
+| `BACKUP_HOUR_UTC` | `8` | Hour (UTC, 0–23) after which the daily backup goes out. 8 = 2 AM Central standard time |
 
 ## Upgrading
 

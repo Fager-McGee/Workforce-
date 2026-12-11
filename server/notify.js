@@ -37,7 +37,7 @@ function graphNotifier(env, fetchImpl) {
     configured: true,
     method: 'Microsoft 365',
     from: env.MAIL_FROM,
-    send: async ({ to, subject, text, html }) => {
+    send: async ({ to, subject, text, html, attachments }) => {
       const recipients = (Array.isArray(to) ? to : String(to).split(',')).map((x) => x.trim()).filter(Boolean)
         .map((address) => ({ emailAddress: { address } }));
       const message = {
@@ -45,6 +45,10 @@ function graphNotifier(env, fetchImpl) {
         body: html ? { contentType: 'HTML', content: html } : { contentType: 'Text', content: text || '' },
         toRecipients: recipients,
         ...(from.name ? { from: { emailAddress: { address: from.address, name: from.name } } } : {}),
+        ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({
+          '@odata.type': '#microsoft.graph.fileAttachment', name: a.filename, contentType: a.contentType || 'application/octet-stream',
+          contentBytes: Buffer.from(a.content).toString('base64'),
+        })) } : {}),
       };
       const r = await fetchImpl(`${base}/v1.0/users/${encodeURIComponent(from.address)}/sendMail`, {
         method: 'POST',
@@ -82,7 +86,8 @@ function createNotifier(env = process.env, fetchImpl = (...a) => fetch(...a)) {
     configured: true,
     method: 'SMTP',
     from,
-    send: ({ to, subject, text, html }) => transport.sendMail({ from, to, subject, text, html }),
+    send: ({ to, subject, text, html, attachments }) => transport.sendMail({ from, to, subject, text, html,
+      ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({ filename: a.filename, content: Buffer.from(a.content), contentType: a.contentType })) } : {}) }),
   };
 }
 

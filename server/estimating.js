@@ -114,6 +114,19 @@ CREATE TABLE IF NOT EXISTS est_docs (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (coll, id)
 );`;
+// Deleted board documents, kept so an admin can put a bid back.
+const TRASH_SCHEMA = `
+CREATE TABLE IF NOT EXISTS est_trash (
+  seq INTEGER PRIMARY KEY,
+  coll TEXT NOT NULL,
+  id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  restored_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  restored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_est_trash ON est_trash(coll, id);`;
 const COLLECTIONS = new Set(['bids', 'deadlines', 'ignored']);
 const CONFIG_DOCS = new Set(['sharepoint', 'holidays', 'competitors', 'sync', 'team']);
 const EST_DEPTS = ['estimating', 'pre-con', 'precon', 'preconstruction', 'pre-construction'];
@@ -124,13 +137,81 @@ const MAX_DOC = 256 * 1024;
 const estLvl = (u) => (u && u.perm ? Math.max(u.perm.est_schedule || 0, u.perm.est_gng || 0, u.perm.est_history || 0) : 0);
 const canEstimateUser = (u) => estLvl(u) >= 1;
 
+// ---- which Estimating page owns each part of a bid ---------------------------------------------
+// The board is one page with three views that all save through the same store, so the server works
+// out from the fields a save changes which page's edit right (Standard or higher) it needs.
+const PAGE_LABEL = { est_schedule: 'Bid Board Schedule', est_gng: 'Go / No-Go', est_history: 'Bid Results & History' };
+const RESULT_FIELDS = new Set(['res_our_bid', 'res_low', 'res_low_bidder', 'res_bidders', 'res_rank', 'res_tab', 'res_bids', 'alternates',
+  'loss_reason', 'job_no', 'final_contract', 'res_logged_at']);
+const DECISION_FIELDS = new Set(['scorecard', 'score_notes', 'decision', 'decision_score', 'decision_note', 'decided_by', 'decided_at', 'nobid_reasons']);
+const PASS_FIELDS = new Set(['nobid_reason', 'nobid_by', 'passed_winner', 'passed_amount']); // no-bid details: Go / No-Go or Results
+const RESULT_STATUSES = new Set(['Won', 'Lost', 'No award', 'Cancelled', 'Rebid']);
+const DECISION_STATUSES = new Set(['Lead', 'Passed']);
+// Adding or removing a bid at all: the Schedule (bids from SharePoint) or Go / No-Go (possible bids).
+const BID_ITSELF = ['est_schedule', 'est_gng'];
+// Dollar fields whose every change goes in the activity log.
+const MONEY_FIELDS = ['rom', 'published_ceiling', 'value_label', 'res_our_bid', 'res_low', 'final_contract', 'passed_amount', 'res_bids'];
+
+const isBlank = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)
+  || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+const same = (a, b) => (isBlank(a) && isBlank(b)) || JSON.stringify(a) === JSON.stringify(b);
+
+// Pages (any one of them is enough) whose edit right a change to this field needs.
+function pagesFor(coll, field, from, to) {
+  if (coll === 'bids') {
+    if (RESULT_FIELDS.has(field)) return ['est_history'];
+    if (DECISION_FIELDS.has(field)) return ['est_gng'];
+    if (PASS_FIELDS.has(field)) return ['est_gng', 'est_history'];
+    if (field === 'status') {
+      if (RESULT_STATUSES.has(from) || RESULT_STATUSES.has(to)) return ['est_history'];
+      if (DECISION_STATUSES.has(from) || DECISION_STATUSES.has(to)) return ['est_gng'];
+      return ['est_schedule', 'est_history']; // Not started / In progress / Submitted
+    }
+    return BID_ITSELF; // project facts: dates, owner, team, ROM, notes, ...
+  }
+  if (coll === 'config' && field === '*competitors') return ['est_gng', 'est_history'];
+  return ['est_schedule']; // deadlines, ignored folders, SharePoint / sync / team / holiday settings
+}
+
+// The fields that differ between two versions of a document (either may be null: create / delete).
+function changedFields(cur, next) {
+  const a = cur || {}; const b = next || {};
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !same(a[k], b[k]));
+}
+
+// Pages whose edit right this write needs but the user lacks (empty = allowed).
+function missingPages(user, coll, id, cur, next) {
+  const has = (t) => ((user && user.perm && user.perm[t]) || 0) >= 2;
+  const needs = [];
+  if (coll === 'bids') {
+    if (!cur || !next) needs.push(BID_ITSELF);
+    for (const k of changedFields(cur, next)) needs.push(pagesFor('bids', k, cur ? cur[k] : undefined, next ? next[k] : undefined));
+  } else if (coll === 'config' && id === 'competitors') needs.push(pagesFor('config', '*competitors'));
+  else needs.push(pagesFor(coll));
+  const missing = new Set();
+  for (const any of needs) if (!any.some(has)) missing.add(any[0]);
+  return [...missing];
+}
+
+function moneyChanges(cur, next) {
+  const out = {};
+  for (const k of MONEY_FIELDS) {
+    const a = cur ? cur[k] : undefined; const b = next ? next[k] : undefined;
+    if (!same(a, b)) out[k] = { from: isBlank(a) ? null : a, to: isBlank(b) ? null : b };
+  }
+  return out;
+}
+
 function mountEstimating(api, db, h) {
   const { audit, bad, num, int, HttpError, adminOnly } = h;
   const importOnly = h.importOnly || adminOnly;
-  // Reading the board needs Read only on any estimating page; saving needs Standard on one of them.
+  const appAdmin = h.appAdmin || adminOnly;
+  // Reading the board needs Read only on any estimating page; saving needs Standard on one of them,
+  // and then on the page that owns what the save changes (see missingPages).
   const canEditEst = (req, res, next) => (estLvl(req.user) >= 2 ? next() : res.status(403).json({ error: 'You can view the bid board but not change it.' }));
   db.exec(SCHEMA);
   db.exec(STORE_SCHEMA);
+  db.exec(TRASH_SCHEMA);
   migrateLeads(db);
   const canEstimate = (req, res, next) => (canEstimateUser(req.user) ? next() : res.status(403).json({ error: 'Estimating is for office staff.' }));
 
@@ -143,6 +224,22 @@ function mountEstimating(api, db, h) {
     if (text.length > MAX_DOC) throw new HttpError(413, 'That document is too large.');
     putDoc.run(coll, id, text, req.user ? req.user.id : null);
   };
+  // Refuse a save or delete that touches a page the user can only view.
+  const guard = (req, coll, id, cur, next) => {
+    const miss = missingPages(req.user, coll, id, cur, next);
+    if (miss.length) {
+      const names = miss.map((t) => PAGE_LABEL[t]).join(' and ');
+      throw new HttpError(403, `You can view ${names} but not change it. Ask the Workforce Manager for access.`, { pages: miss.map((t) => PAGE_LABEL[t]) });
+    }
+  };
+  // Every change to a bid's dollar amounts goes in the activity log: old and new value, who, when.
+  const logMoney = (req, id, cur, next) => {
+    const changes = moneyChanges(cur, next);
+    if (Object.keys(changes).length) audit(req, 'amounts', 'est_bid', null, { id, project: (next || cur || {}).project, changes });
+  };
+  // Deletes keep a copy an admin can put back (Admin > Deleted bids).
+  const trashIns = db.prepare('INSERT INTO est_trash (coll, id, data, deleted_by) VALUES (?, ?, ?, ?)');
+  const trashBack = db.prepare(`UPDATE est_trash SET restored_at = datetime('now'), restored_by = ? WHERE coll = ? AND id = ? AND restored_at IS NULL`);
   const body = (req) => {
     const b = req.body;
     if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad('Send a JSON object.');
@@ -215,8 +312,11 @@ function mountEstimating(api, db, h) {
   api.put('/estimating/store/:coll/:id', canEditEst, (req, res) => {
     const [coll, id] = target(req.params.coll, req.params.id);
     if (coll === 'timeoff') return res.json({ id }); // built from the app's time off; nothing to store
-    write(req, coll, id, body(req));
-    if (coll === 'bids') audit(req, read(coll, id) ? 'save' : 'create', 'est_bid', null, { id, project: req.body.project });
+    const next = body(req); const cur = read(coll, id);
+    guard(req, coll, id, cur, next);
+    write(req, coll, id, next);
+    if (!cur) trashBack.run(req.user.id, coll, id); // put back (e.g. the board's Undo after a delete)
+    if (coll === 'bids') { audit(req, cur ? 'save' : 'create', 'est_bid', null, { id, project: next.project }); logMoney(req, id, cur, next); }
     res.json({ id });
   });
   api.patch('/estimating/store/:coll/:id', canEditEst, (req, res) => {
@@ -224,24 +324,71 @@ function mountEstimating(api, db, h) {
     if (coll === 'timeoff') return res.json({ id });
     const cur = read(coll, id);
     if (!cur) throw new HttpError(404, 'That item is no longer on the board.');
-    const patch = body(req);
-    write(req, coll, id, { ...cur, ...patch });
+    const patch = body(req); const next = { ...cur, ...patch };
+    guard(req, coll, id, cur, next);
+    write(req, coll, id, next);
     if (coll === 'bids' && ('status' in patch || 'decision' in patch)) audit(req, 'update', 'est_bid', null, { id, status: patch.status, decision: patch.decision });
+    if (coll === 'bids') logMoney(req, id, cur, next);
     res.json({ id });
   });
   api.post('/estimating/store/:coll', canEditEst, (req, res) => {
     const { coll } = req.params;
     if (!COLLECTIONS.has(coll)) throw new HttpError(404, 'Unknown board collection.');
     const id = require('node:crypto').randomBytes(10).toString('base64url');
-    write(req, coll, id, body(req));
+    const next = body(req);
+    guard(req, coll, id, null, next);
+    write(req, coll, id, next);
+    if (coll === 'bids') logMoney(req, id, null, next);
     res.json({ id });
   });
   api.delete('/estimating/store/:coll/:id', canEditEst, (req, res) => {
     const [coll, id] = target(req.params.coll, req.params.id);
     const cur = read(coll, id);
-    db.prepare('DELETE FROM est_docs WHERE coll = ? AND id = ?').run(coll, id);
-    if (coll === 'bids' && cur) audit(req, 'delete', 'est_bid', null, { id, project: cur.project });
+    if (cur) {
+      guard(req, coll, id, cur, null);
+      db.exec('BEGIN');
+      try {
+        trashIns.run(coll, id, JSON.stringify(cur), req.user.id);
+        db.prepare('DELETE FROM est_docs WHERE coll = ? AND id = ?').run(coll, id);
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+    if (coll === 'bids' && cur) audit(req, 'delete', 'est_bid', null, { id, project: cur.project, recoverable: true });
     res.json({ id });
+  });
+
+  // ---- deleted bids (admin) ----
+  // Each delete keeps a copy. A bid's pre-bid events deleted with it come back with it.
+  api.get('/estimating/trash', appAdmin, (_req, res) => {
+    const rows = db.prepare(`SELECT t.seq, t.coll, t.id, t.data, t.deleted_at, t.restored_at, u.name AS deleted_by_name, r.name AS restored_by_name,
+        EXISTS (SELECT 1 FROM est_docs d WHERE d.coll = t.coll AND d.id = t.id) AS on_board
+      FROM est_trash t LEFT JOIN users u ON u.id = t.deleted_by LEFT JOIN users r ON r.id = t.restored_by
+      WHERE t.coll = 'bids' ORDER BY t.seq DESC LIMIT 500`).all();
+    res.json(rows.map((r) => {
+      let d = {}; try { d = JSON.parse(r.data); } catch { d = {}; }
+      return { seq: r.seq, id: r.id, project: d.project || r.id, status: d.status || '', bid_date: d.bid_date || '', our_bid: d.res_our_bid || null,
+        deleted_at: r.deleted_at, deleted_by: r.deleted_by_name || '', restored_at: r.restored_at, restored_by: r.restored_by_name || '', on_board: !!r.on_board };
+    }));
+  });
+  api.post('/estimating/trash/:seq/restore', appAdmin, (req, res) => {
+    const row = db.prepare("SELECT * FROM est_trash WHERE seq = ? AND coll = 'bids'").get(int(req.params.seq));
+    if (!row) throw new HttpError(404, 'That deleted bid was not found.');
+    if (read('bids', row.id)) throw new HttpError(409, 'A bid with that ID is already on the board, so nothing was changed.');
+    const data = JSON.parse(row.data);
+    // Its events: deadlines for this bid deleted within a few minutes of it and not back already.
+    const evs = db.prepare(`SELECT seq, id, data FROM est_trash WHERE coll = 'deadlines' AND restored_at IS NULL
+        AND ABS(strftime('%s', deleted_at) - strftime('%s', ?)) <= 300`).all(row.deleted_at)
+      .filter((e) => { try { return JSON.parse(e.data).bid_id === row.id; } catch { return false; } })
+      .filter((e) => !read('deadlines', e.id));
+    db.exec('BEGIN');
+    try {
+      write(req, 'bids', row.id, data);
+      trashBack.run(req.user.id, 'bids', row.id);
+      for (const e of evs) { write(req, 'deadlines', e.id, JSON.parse(e.data)); trashBack.run(req.user.id, 'deadlines', e.id); }
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    audit(req, 'restore', 'est_bid', null, { id: row.id, project: data.project, events: evs.length });
+    res.json({ id: row.id, project: data.project, events: evs.length });
   });
 
   // One-time load of the Claude bid board's data: { docs: [{ coll, id, data }] }. Existing documents
@@ -290,4 +437,4 @@ function migrateLeads(db) {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-module.exports = { mountEstimating, scoreCard, canEstimateUser, DEFAULT_SCORECARD, STATUSES, NOBID_REASONS };
+module.exports = { mountEstimating, scoreCard, canEstimateUser, missingPages, moneyChanges, DEFAULT_SCORECARD, STATUSES, NOBID_REASONS };

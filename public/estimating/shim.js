@@ -12,6 +12,8 @@
     if (!r.ok) {
       const err = new Error((json && json.error) || 'Request failed');
       err.code = r.status === 403 ? 'invalid_argument' : r.status === 401 ? 'unauthenticated' : r.status === 413 ? 'quota_exceeded' : 'unavailable';
+      // Refused because the change belongs to an Estimating page this login can only view.
+      if (json && Array.isArray(json.pages)) err.pages = json.pages;
       if (r.status === 401 && window.top !== window) window.top.location.reload();
       throw err;
     }

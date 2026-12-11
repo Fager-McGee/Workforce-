@@ -2805,14 +2805,33 @@ function allowanceModal(e, year, after) {
 
 async function renderAdmin(page) {
   page.innerHTML = `<div class="toolbar"><h1 style="margin:0">Admin</h1><span class="spacer"></span>
-    <div class="seg">${[['users', 'Users'], ['settings', 'Settings'], ['audit', 'Activity log']].map(([k, l]) => `<button data-tab="${k}" class="${S.adminTab === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="admin-body"></div>`;
+    <div class="seg">${[['users', 'Users'], ['settings', 'Settings'], ['audit', 'Activity log'], ['trash', 'Deleted bids']].map(([k, l]) => `<button data-tab="${k}" class="${S.adminTab === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="admin-body"></div>`;
   $$('[data-tab]', page).forEach((b) => (b.onclick = () => { S.adminTab = b.dataset.tab; renderAdmin(page); }));
   const el = $('#admin-body', page);
   if (S.adminTab === 'users') return adminUsers(el);
   if (S.adminTab === 'settings') return adminSettings(el);
+  if (S.adminTab === 'trash') return adminTrash(el, () => renderAdmin(page));
   const log = await api('GET', '/audit');
   el.innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>When (UTC)</th><th>User</th><th>Action</th><th>Item</th><th>Details</th></tr></thead>
     <tbody>${log.map((l) => `<tr><td class="nowrap small">${esc(l.at)}</td><td>${esc(l.user_name || '')}</td><td>${esc(l.action)}</td><td>${esc(l.entity)}${l.entity_id ? ' #' + l.entity_id : ''}</td><td class="small muted">${esc(l.details || '')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// Bids deleted from the bid board. Each delete keeps a copy; Restore puts the bid (and the pre-bid
+// events deleted with it) back exactly as it was.
+async function adminTrash(el, refresh) {
+  const rows = await api('GET', '/estimating/trash');
+  const usd = (n) => (Number(n) > 0 ? '$' + Math.round(Number(n)).toLocaleString('en-US') : '');
+  el.innerHTML = `<p class="small muted">Bids deleted from the bid board stay here so they can be put back. Times are UTC.</p>
+    ${rows.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Project</th><th>Status</th><th>Bid date</th><th>Our bid</th><th>Deleted</th><th></th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${esc(r.project)}<div class="small muted">${esc(r.id)}</div></td><td>${esc(r.status)}</td><td class="nowrap">${esc(r.bid_date)}</td><td class="nowrap">${usd(r.our_bid)}</td>
+      <td class="small nowrap">${esc(r.deleted_at)}<div class="muted">${esc(r.deleted_by)}</div></td>
+      <td>${r.on_board ? `<span class="pill ok">On the board</span>${r.restored_by ? `<div class="small muted">put back by ${esc(r.restored_by)}</div>` : ''}` : `<button data-restore="${r.seq}">Restore</button>`}</td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="card muted">No deleted bids.</div>'}`;
+  $$('[data-restore]', el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await api('POST', `/estimating/trash/${b.dataset.restore}/restore`); toast(`Restored ${r.project}${r.events ? ` and ${r.events} event${r.events > 1 ? 's' : ''}` : ''}`); refresh(); }
+    catch (e) { b.disabled = false; toast(e.message, true); }
+  }));
 }
 
 async function adminUsers(el) {
@@ -2886,7 +2905,21 @@ async function adminSettings(el) {
     <div style="margin-top:12px"><button class="primary" data-act="save">Save settings</button></div></div>
     <div class="card" id="email-card"><b>Email notifications</b><div class="small muted">Checking…</div></div>
     <div class="card"><b>Backup</b><p class="small muted">Download a complete copy of the database (schedule history, employees, projects, pay rates). Store it somewhere secure – it contains payroll data.</p>
-      <a class="btn" href="/api/backup">Download database backup</a></div>`;
+      <a class="btn" href="/api/backup">Download database backup</a>
+      <div id="auto-backup" class="small muted" style="margin-top:12px">Checking automatic backup…</div></div>`;
+  const showBackup = (b) => {
+    const c = $('#auto-backup', el); if (!c) return;
+    const last = b.last_ok ? `Last sent ${esc(b.last_ok.replace('T', ' ').slice(0, 16))} UTC (${(Number(b.last_bytes || 0) / 1048576).toFixed(2)} MB).` : 'None sent yet.';
+    const err = b.last_error && (!b.last_ok || b.last_attempt > b.last_ok) ? `<p class="small"><span class="pill warn">Last try failed</span> ${esc(b.last_error)}</p>` : '';
+    c.className = 'small';
+    c.innerHTML = b.enabled
+      ? `<b>Automatic daily backup</b> <span class="pill ok">On</span> – emailed to ${esc(b.to.join(', '))} each day after ${b.hour_utc}:00 UTC. ${last}${b.email_ready ? '' : ' <b>Email is not set up, so it can\'t send.</b>'}${err}
+        <div style="margin-top:6px"><button data-act="run-backup">Send a backup now</button></div>`
+      : `<b>Automatic daily backup</b> <span class="pill">Off</span> – to have a copy emailed off the server every day, set <code>BACKUP_EMAIL_TO</code> (the address to send it to) in Render → your service → Environment. It uses the email setup above.${err}`;
+    const rb = $('[data-act=run-backup]', c);
+    if (rb) rb.onclick = async () => { rb.disabled = true; try { showBackup(await api('POST', '/backup/run')); toast('Backup sent'); } catch (e) { rb.disabled = false; toast(e.message, true); } };
+  };
+  api('GET', '/backup/status').then(showBackup).catch(() => {});
   api('GET', '/notify/status').then((n) => {
     const c = $('#email-card', el); if (!c) return;
     c.innerHTML = `<b>Email notifications</b>
