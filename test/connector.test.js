@@ -34,7 +34,7 @@ async function register() {
   return (await r.json()).client_id;
 }
 // Sign in on the authorize page and allow; returns the code.
-async function signIn(clientId, username, challenge) {
+async function signIn(clientId, username, challenge, access = 'read') {
   const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: CB, code_challenge: challenge, code_challenge_method: 'S256', state: 'xyz', scope: 'workforce' });
   const page = await (await fetch(`${root}/oauth/authorize?${q}`)).text();
   assert.match(page, /Sign in to connect Claude/);
@@ -44,7 +44,7 @@ async function signIn(clientId, username, challenge) {
   const login = await post('/oauth/authorize', { req: reqId, action: 'login', username, password: 'password1' });
   const cookie = login.headers.get('set-cookie').split(';')[0];
   assert.match(await login.text(), /Allow Claude to use FM Workforce\?/);
-  const allow = await post('/oauth/authorize', { req: reqId, action: 'allow' }, { cookie });
+  const allow = await post('/oauth/authorize', { req: reqId, action: 'allow', access }, { cookie });
   assert.equal(allow.status, 302);
   const loc = new URL(allow.headers.get('location'));
   assert.equal(`${loc.origin}${loc.pathname}`, CB);
@@ -134,4 +134,68 @@ test('a field login only reads what it can see in the app', async () => {
   assert.equal(hours.isError, true); // no Verify Hours access
   const sched = await call(tok.access_token, 'get_schedule');
   assert.ok(!sched.isError); // field logins can view the schedule
+});
+
+test('read-and-write connection: bids, Go / No-Go, results with alternates, time off; all marked via Claude', async () => {
+  conn.prepare("INSERT INTO employees (first_name, last_name, trade, employee_type) VALUES ('Demo', 'Carpenter', 'Carpenter', 'union')").run();
+  const clientId = await register();
+  const { v, c } = pkce();
+  const tok = await (await tokens(clientId, await signIn(clientId, 'boss', c, 'write'), v)).json();
+  assert.match(tok.scope, /workforce:write/);
+  const names = (await mcp(tok.access_token, 'tools/list')).body.result.tools.map((t) => t.name);
+  for (const n of ['add_possible_bid', 'update_bid', 'rate_bid', 'decide_bid', 'log_bid_results', 'request_time_off', 'enter_time_off']) assert.ok(names.includes(n), n);
+
+  const add = await call(tok.access_token, 'add_possible_bid', { project: 'Demo Fire Station', owner: 'City of Demo', bid_date: '2027-01-20', rom: 1250000, sector: 'Public – Municipal/County', source: 'SIBA / plan room' });
+  assert.ok(!add.isError, JSON.stringify(add));
+  const id = add.structuredContent.id;
+  const leads = (await call(tok.access_token, 'get_bids', { view: 'leads' })).structuredContent.items;
+  assert.equal(leads.find((b) => b.id === id).rom, 1250000);
+
+  const bad = await call(tok.access_token, 'update_bid', { id, sector: 'Mars' });
+  assert.equal(bad.isError, true);
+  const up = await call(tok.access_token, 'update_bid', { id, architect: 'Demo Architects (Marion)', estimators: ['Pat Estimator'] });
+  assert.deepEqual(up.structuredContent.changed.sort(), ['architect', 'estimator', 'team']);
+
+  const rate = await call(tok.access_token, 'rate_bid', { id, ratings: { territory: 'good', size: 'good', sector: 'good', capacity: 'good', risk: 'ok', odds: 'good' }, why: { risk: 'LDs $500/day' } });
+  assert.equal(rate.structuredContent.rated, 6); assert.ok(rate.structuredContent.score > 75);
+  assert.equal((await call(tok.access_token, 'decide_bid', { id, decision: 'no_go' })).isError, true); // needs a reason
+  const go = await call(tok.access_token, 'decide_bid', { id, decision: 'go', note: 'Good owner, open week' });
+  assert.equal(go.structuredContent.status, 'Not started');
+
+  assert.equal((await call(tok.access_token, 'log_bid_results', { id, outcome: 'Lost', bidders: [{ name: 'Demo Builders', amount: 1 }] })).isError, true); // FM missing
+  const res = await call(tok.access_token, 'log_bid_results', { id, outcome: 'Won', job_no: '27-010', contract_amount: 1353000,
+    alternates: [{ no: '1', description: 'Turf', accepted: true }, { no: '2', description: 'Delete canopy', accepted: true }],
+    bidders: [{ name: 'Demo Builders', amount: 1195000, alternates: [210000, -30000] }, { name: 'FM', amount: 1210000, alternates: [185000, -42000] }] });
+  assert.ok(!res.isError, JSON.stringify(res));
+  assert.equal(res.structuredContent.our_place, 1); assert.equal(res.structuredContent.our_total, 1353000);
+  const full = (await call(tok.access_token, 'get_bid', { id })).structuredContent;
+  assert.equal(full.status, 'Won'); assert.equal(full.res_bids[0].name, 'Fager-McGee'); assert.equal(full.alternates.length, 2); assert.equal(full.decided_by, 'Boss Manager');
+
+  const emp = conn.prepare("SELECT id FROM employees WHERE last_name = 'Carpenter'").get().id;
+  const off = await call(tok.access_token, 'enter_time_off', { employee: 'demo carpenter', start: '2027-02-01', end: '2027-02-03', type: 'Vacation' });
+  assert.ok(!off.isError, JSON.stringify(off)); assert.equal(off.structuredContent.days_added, 3);
+  assert.equal(conn.prepare("SELECT COUNT(*) AS n FROM time_off WHERE employee_id = ?").get(emp).n, 3);
+
+  // Audit entries from Claude are marked; a request from outside can't fake the mark
+  const marked = conn.prepare("SELECT details FROM audit_log WHERE details LIKE '%\"via\":\"claude\"%'").all();
+  assert.ok(marked.length >= 3, `marked ${marked.length}`);
+});
+
+test('read-only connection hides and refuses write tools', async () => {
+  const clientId = await register();
+  const { v, c } = pkce();
+  const tok = await (await tokens(clientId, await signIn(clientId, 'boss', c, 'read'), v)).json();
+  assert.equal(tok.scope, 'workforce');
+  const names = (await mcp(tok.access_token, 'tools/list')).body.result.tools.map((t) => t.name);
+  assert.ok(!names.includes('add_possible_bid'));
+  const r = await call(tok.access_token, 'add_possible_bid', { project: 'Should Not Save' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /read-only/);
+});
+
+test('a field login with a write connection still cannot change bids', async () => {
+  const clientId = await register();
+  const { v, c } = pkce();
+  const tok = await (await tokens(clientId, await signIn(clientId, 'field', c, 'write'), v)).json();
+  const r = await call(tok.access_token, 'add_possible_bid', { project: 'Field Try' });
+  assert.equal(r.isError, true);
 });

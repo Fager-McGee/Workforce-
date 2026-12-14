@@ -6,7 +6,9 @@
 // that person: every tool runs through the app's own API with a session for that login, so the
 // permission grid, payroll lock and Office Manager limits apply exactly as they do in the app.
 //
-// Step 1 is read-only. The older token connector at /api/mcp/<token> (time off) is unchanged.
+// On the Allow page each person picks "Read only" or "Read and make changes". Write tools (step 2: bids and
+// time off) only appear for read-and-write connections; every change is marked "via Claude" in the audit log.
+// The older token connector at /api/mcp/<token> (time off) is unchanged.
 //
 // Endpoints (all outside /api):
 //   GET  /.well-known/oauth-protected-resource/mcp      resource metadata (RFC 9728)
@@ -25,6 +27,11 @@ const REFRESH_TTL = 60 * 864e5; // refresh token: 60 days, rotated on every use
 const CODE_TTL = 10 * 60 * 1000;
 const PENDING_TTL = 15 * 60 * 1000;
 const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+// Marks the connector's own calls into the app's API so the audit log can say "via Claude". Random per process,
+// so an outside caller can't fake it.
+const VIA_SECRET = crypto.randomBytes(24).toString('hex');
+const WRITE_SCOPE = 'workforce:write';
+const canWrite = (scope) => String(scope || '').split(/\s+/).includes(WRITE_SCOPE);
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const rand = (n = 32) => crypto.randomBytes(n).toString('base64url');
@@ -71,6 +78,7 @@ function redirectAllowed(uri) {
 
 function mountConnector(app, db, { auth, secureCookies } = {}) {
   db.exec(SCHEMA);
+  if (!db.prepare('PRAGMA table_info(oauth_tokens)').all().some((c) => c.name === 'scope')) db.exec("ALTER TABLE oauth_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'workforce';");
   const form = express.urlencoded({ extended: false, limit: '32kb' });
   const base = (req) => (process.env.APP_URL ? process.env.APP_URL.replace(/\/+$/, '') : `${req.protocol}://${req.get('host')}`);
   const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Expose-Headers': 'WWW-Authenticate, Mcp-Session-Id' });
@@ -81,7 +89,7 @@ function mountConnector(app, db, { auth, secureCookies } = {}) {
     resource: `${base(req)}/mcp`,
     authorization_servers: [`${base(req)}/oauth`],
     bearer_methods_supported: ['header'],
-    scopes_supported: ['workforce'],
+    scopes_supported: ['workforce', WRITE_SCOPE],
     resource_name: 'FM Workforce',
   });
   const asMeta = (req) => ({
@@ -93,7 +101,7 @@ function mountConnector(app, db, { auth, secureCookies } = {}) {
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: ['workforce'],
+    scopes_supported: ['workforce', WRITE_SCOPE],
   });
   for (const p of ['/.well-known/oauth-protected-resource/mcp', '/mcp/.well-known/oauth-protected-resource']) {
     app.options(p, (_q, res) => { cors(res); res.status(204).end(); });
@@ -144,6 +152,7 @@ h1{font-size:20px;margin:0 0 6px}.sub{color:#666;font-size:14px;margin:0 0 18px;
 input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccc;border-radius:6px;font-size:15px}
 .acts{display:flex;gap:10px;margin-top:20px}button{font-size:15px;padding:10px 18px;border-radius:6px;border:1px solid #F15A22;cursor:pointer}
 .go{background:#F15A22;color:#fff}.no{background:#fff;color:#F15A22}.err{background:#fdecea;color:#a12a1a;padding:10px;border-radius:6px;font-size:14px;margin-bottom:10px}
+.opt{display:flex;gap:10px;align-items:flex-start;font-weight:400;border:1px solid #ddd;border-radius:8px;padding:10px 12px;margin:8px 0;cursor:pointer}.opt small{color:#666;line-height:1.4}.opt input{margin-top:4px}
 ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weight:800;letter-spacing:.12em;color:#F15A22;font-size:12px;margin-bottom:12px}</style></head>
 <body><div class="top"></div><div class="box"><div class="brand">FAGER-MCGEE WORKFORCE</div>${body}</div></body></html>`);
   };
@@ -157,8 +166,10 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
   const consentPage = (res, pid, user, client) => page(res, 'Allow Claude', `<h1>Allow Claude to use FM Workforce?</h1>
     <p class="sub">Signed in as <b>${esc(user.name)}</b> (${esc(user.username)}). ${esc(client.client_name || 'Claude')} will act as you, with the same access you have in the app.</p>
     <ul><li>Read the schedule, projects, crew list, time off, bid board and hours – only what your login can see.</li>
-    <li>It can't change anything yet (read-only).</li><li>Access lasts until you disconnect it in Claude, or your login is turned off.</li></ul>
+    <li>Access lasts until you disconnect it in Claude, or your login is turned off.</li></ul>
     <form method="post" action="/oauth/authorize"><input type="hidden" name="req" value="${esc(pid)}">
+    <label class="opt"><input type="radio" name="access" value="write" checked> <span><b>Read and make changes</b><br><small>Add and update bids, Go / No-Go, bid results and time off – only what your login is allowed to change. Claude asks you before each change, and every change is marked "via Claude" in the log. It can't delete anything.</small></span></label>
+    <label class="opt"><input type="radio" name="access" value="read"> <span><b>Read only</b><br><small>Claude can look things up but not change anything.</small></span></label>
     <div class="acts"><button class="go" type="submit" name="action" value="allow">Allow</button><button class="no" type="submit" name="action" value="deny">Cancel</button></div></form>`);
   const errorPage = (res, msg, status = 400) => page(res, 'Cannot connect', `<h1>Can't connect Claude</h1><div class="err">${esc(msg)}</div>
     <p class="sub">Try adding the connector again in Claude. If it keeps happening, ask the Workforce Manager.</p>`, status);
@@ -214,18 +225,19 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
     if (b.action !== 'allow') return errorPage(res, 'Unknown action.');
     const code = rand(32);
     db.prepare('INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(code), p.client_id, user.id, p.redirect, p.challenge, p.scope, Date.now() + CODE_TTL);
+      .run(sha(code), p.client_id, user.id, p.redirect, p.challenge, b.access === 'read' ? 'workforce' : `workforce ${WRITE_SCOPE}`, Date.now() + CODE_TTL);
     return back({ code, state: p.state, iss: `${base(req)}/oauth` });
   });
 
   // ---- token ----
-  function issue(clientId, userId, clientName) {
+  function issue(clientId, userId, clientName, scope) {
     const access = rand(32); const refresh = rand(32); const session = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(session, userId, new Date(now + ACCESS_TTL).toISOString());
-    db.prepare(`INSERT INTO oauth_tokens (client_id, user_id, access_hash, refresh_hash, session_token, access_expires, refresh_expires, client_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(clientId, userId, sha(access), sha(refresh), session, now + ACCESS_TTL, now + REFRESH_TTL, clientName || null);
-    return { access_token: access, token_type: 'Bearer', expires_in: Math.floor(ACCESS_TTL / 1000), refresh_token: refresh, scope: 'workforce' };
+    const sc = canWrite(scope) ? `workforce ${WRITE_SCOPE}` : 'workforce';
+    db.prepare(`INSERT INTO oauth_tokens (client_id, user_id, access_hash, refresh_hash, session_token, access_expires, refresh_expires, client_name, scope)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(clientId, userId, sha(access), sha(refresh), session, now + ACCESS_TTL, now + REFRESH_TTL, clientName || null, sc);
+    return { access_token: access, token_type: 'Bearer', expires_in: Math.floor(ACCESS_TTL / 1000), refresh_token: refresh, scope: sc };
   }
   const dropToken = (row) => {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(row.session_token);
@@ -248,7 +260,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
       if (!verifier || want !== row.code_challenge) return fail('invalid_grant', 'PKCE check failed.');
       const u = db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(row.user_id);
       if (!u) return fail('invalid_grant', 'That login is turned off.');
-      return res.json(issue(client.client_id, u.id, client.client_name));
+      return res.json(issue(client.client_id, u.id, client.client_name, row.scope));
     }
     if (b.grant_type === 'refresh_token') {
       const row = db.prepare('SELECT * FROM oauth_tokens WHERE refresh_hash = ?').get(sha(b.refresh_token || ''));
@@ -256,7 +268,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
       const u = db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(row.user_id);
       dropToken(row); // rotate
       if (!u) return fail('invalid_grant', 'That login is turned off.');
-      return res.json(issue(client.client_id, u.id, row.client_name));
+      return res.json(issue(client.client_id, u.id, row.client_name, row.scope));
     }
     return fail('unsupported_grant_type', 'Use authorization_code or refresh_token.');
   });
@@ -277,10 +289,13 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
   };
 
   // Run a read through the app's own API as the signed-in user (same permission checks as the app).
-  function appGet(req, row, path) {
+  function appGet(req, row, path) { return appCall(req, row, 'GET', path); }
+  function appCall(req, row, method, path, body) {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
-      const r = http.request({ host: '127.0.0.1', port: req.socket.localPort, path: `/api${path}`, method: 'GET',
-        headers: { cookie: `${auth.COOKIE}=${row.session_token}`, 'x-via-claude': '1', accept: 'application/json' } }, (resp) => {
+      const headers = { cookie: `${auth.COOKIE}=${row.session_token}`, 'x-via-claude': VIA_SECRET, accept: 'application/json' };
+      if (payload) { headers['content-type'] = 'application/json'; headers['content-length'] = payload.length; }
+      const r = http.request({ host: '127.0.0.1', port: req.socket.localPort, path: `/api${path}`, method, headers }, (resp) => {
         let data = ''; resp.setEncoding('utf8');
         resp.on('data', (c) => { data += c; });
         resp.on('end', () => {
@@ -289,7 +304,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
           resolve(json);
         });
       });
-      r.on('error', reject); r.end();
+      r.on('error', reject); if (payload) r.write(payload); r.end();
     });
   }
 
@@ -345,7 +360,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
       inputSchema: obj({ view: { type: 'string', enum: ['open', 'leads', 'results', 'passed', 'all'], description: 'open = on the bid schedule (default); leads = waiting on Go / No-Go; results = submitted / won / lost; passed = no-bid; all.' },
         from: { type: 'string', description: 'Bid date on or after, YYYY-MM-DD.' }, to: { type: 'string', description: 'Bid date on or before, YYYY-MM-DD.' }, search: { type: 'string', description: 'Text in project, owner or architect.' } }), annotations: RO,
       run: async (req, row, a) => {
-        const list = (await appGet(req, row, '/estimating/store/bids')).map((r) => Object.assign({ id: r.id }, r.data));
+        const list = (await appGet(req, row, '/estimating/store/bids')).map((r) => Object.assign({}, r.data, { id: r.id, folder: (r.data && r.data.id) || null }));
         const RESULT = new Set(['Submitted', 'Won', 'Lost', 'No award', 'Cancelled', 'Rebid']);
         const view = a.view || 'open'; const s = String(a.search || '').toLowerCase();
         const pick = (b) => {
@@ -370,7 +385,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
       run: async (req, row, a) => {
         const r = await appGet(req, row, `/estimating/store/bids/${encodeURIComponent(String(a.id || ''))}`);
         if (!r || !r.data) throw new Error('No bid with that id.');
-        return Object.assign({ id: r.id }, r.data);
+        return Object.assign({}, r.data, { id: r.id, folder: r.data.id || null });
       } },
     { name: 'get_hours', title: 'Get hours (scheduled vs verified)', description: 'Verify Hours for one payroll week: each person per job and day with scheduled hours, verified hours and status. Needs Verify Hours access.',
       inputSchema: obj({ week_of: { type: 'string', description: 'Any date in the payroll week, YYYY-MM-DD. Default this week.' } }), annotations: RO,
@@ -379,7 +394,152 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
         return { start: d.start, end: d.end, rows: (d.rows || []).map((x) => ({ date: x.work_date, job: x.job_number, project: x.project_name, name: nm(x), scheduled: x.planned_hours, verified: x.actual_hours ?? null, status: x.status, source: x.source || 'schedule' })) };
       } },
   ];
-  const byName = new Map(TOOLS.map((t) => [t.name, t]));
+  // ---- write tools (read-and-write connections only) ----
+  const RW = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+  const RATINGS = ['territory', 'size', 'sector', 'capacity', 'risk', 'odds'];
+  const RESULT_OUT = ['Submitted', 'Won', 'Lost', 'No award', 'Cancelled', 'Rebid'];
+  const isUs = (n) => /fager|\bfmc\b|\bfm\b/i.test(n || '');
+  const safeId = (s) => String(s || '').replace(/[^A-Za-z0-9_\-.~:@+]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  const money = (v) => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[$,\s]/g, '')); if (!Number.isFinite(n)) throw new Error(`Not a dollar amount: ${v}`); return Math.round(n * 100) / 100; };
+  const getBid = async (req, row, id) => { const r = await appGet(req, row, `/estimating/store/bids/${encodeURIComponent(String(id || ''))}`); if (!r || !r.data) throw new Error('No bid with that id. Use get_bids to find it.'); return r.data; };
+  const patchBid = (req, row, id, patch) => appCall(req, row, 'PATCH', `/estimating/store/bids/${encodeURIComponent(String(id))}`, patch);
+  const meName = async (req, row) => (await appGet(req, row, '/me')).user.name;
+  const BID_FIELDS = {
+    project: { type: 'string' }, owner: { type: 'string' }, architect: { type: 'string', description: 'Firm (city) – contact' }, location: { type: 'string', description: 'City, ST' },
+    sector: { type: 'string', enum: ['Public – CDB', 'Public – K-12', 'Public – Higher Ed (non-CDB)', 'Public – Municipal/County', 'Healthcare – Hospital', 'Healthcare – Medical Office/Clinic', 'Private – Industrial', 'Private – Commercial', 'Private – Religious'] },
+    delivery: { type: 'string', enum: ['Public hard bid', 'Private invite bid', 'Negotiated', 'Design-build', 'Budget / precon'] },
+    bid_date: { type: 'string', description: 'YYYY-MM-DD' }, bid_time: { type: 'string', description: 'e.g. 2:00 PM' }, rom: { type: 'number', description: 'Rough order of magnitude, dollars' },
+    bid_opening: { type: 'string' }, submit_method: { type: 'string' }, bid_security: { type: 'string' }, prebid: { type: 'string' }, description: { type: 'string' }, notes: { type: 'string' },
+  };
+  const cleanFields = (a) => {
+    const out = {};
+    for (const k of Object.keys(BID_FIELDS)) {
+      if (a[k] === undefined) continue;
+      if (k === 'rom') { out.rom = money(a.rom); continue; }
+      if (k === 'bid_date' && a.bid_date && !isDate(a.bid_date)) throw new Error('bid_date must be YYYY-MM-DD.');
+      const v = String(a[k] ?? '').trim();
+      if (BID_FIELDS[k].enum && v && !BID_FIELDS[k].enum.includes(v)) throw new Error(`${k} must be one of: ${BID_FIELDS[k].enum.join(', ')}.`);
+      out[k] = v.slice(0, k === 'description' || k === 'notes' ? 4000 : 300);
+    }
+    return out;
+  };
+  // Same scoring as the Go / No-Go page.
+  function scoreOf(cfg, ratings) {
+    const R = { good: 1, ok: 0.5, poor: 0 }; let earned = 0, total = 0, rated = 0, gate = null, worst = null;
+    cfg.questions.forEach((q) => { const w = Number(q.weight) || 0; total += w; if (!(ratings[q.key] in R)) return; rated++; const v = R[ratings[q.key]]; earned += w * v; if (q.gate && ratings[q.key] === 'poor' && !gate) gate = q; const lost = w * (1 - v); if (lost > 0 && (!worst || lost > worst.lost)) worst = { q, lost }; });
+    const score = total ? Math.round((earned / total) * 100) : 0; const complete = rated === cfg.questions.length;
+    const suggestion = gate ? 'no_go' : complete ? (score >= cfg.go_at ? 'go' : score >= cfg.review_at ? 'review' : 'no_go') : null;
+    return { score, rated, of: cfg.questions.length, suggestion, reason: (gate || (worst && worst.q) || {}).reason || null };
+  }
+  const WRITE_TOOLS = [
+    { name: 'add_possible_bid', title: 'Add a possible bid', description: 'Add a job to Go / No-Go as a possible bid (status Lead), waiting on a Go / No-Go decision. Needs Standard on Go / No-Go.',
+      inputSchema: obj(Object.assign({}, BID_FIELDS, { source: { type: 'string', description: 'How we heard about it, e.g. "SIBA / plan room", "bids@ invite", "Owner or architect call".' } }), ['project']), annotations: RW,
+      run: async (req, row, a) => {
+        const f = cleanFields(a); if (!f.project) throw new Error('Give the project name.');
+        let id = safeId(f.project.toUpperCase()).slice(0, 40) || 'BID';
+        const exists = async (x) => !!(await appGet(req, row, `/estimating/store/bids/${encodeURIComponent(x)}`)).data;
+        if (await exists(id)) id = `${id.slice(0, 32)}-${Date.now().toString(36).slice(-6)}`;
+        const doc = Object.assign({ id: '', project: f.project, owner: '', architect: '', bid_opening: '', location: '', sector: '', delivery: '', bid_date: '', bid_time: '', submit_method: '', published_ceiling: null, value_label: '', rom: null,
+          bid_security: '', labor: '', prebid: '', status: 'Lead', key_risk: '', source_doc: '', team: [], estimator: '', notes: '', description: '', folder_name: '', folder_uri: '', added_at: new Date().toISOString(), scorecard: { ratings: {} } },
+        f, { status: 'Lead', source: String(a.source || '').slice(0, 100), added_via: 'Claude' });
+        await appCall(req, row, 'PUT', `/estimating/store/bids/${encodeURIComponent(id)}`, doc);
+        return { ok: true, id, project: doc.project, status: 'Lead', message: `Added "${doc.project}" to Go / No-Go.` };
+      } },
+    { name: 'update_bid', title: 'Update a bid', description: 'Change details on a bid (owner, architect, dates, ROM, sector, notes, estimators, status). Only the fields you send change. For Go / No-Go use decide_bid; for results use log_bid_results.',
+      inputSchema: obj(Object.assign({ id: { type: 'string', description: 'Bid id from get_bids.' } }, BID_FIELDS, {
+        status: { type: 'string', enum: ['Lead', 'Not started', 'In progress', 'Submitted'], description: 'Working status. Won / Lost etc. go through log_bid_results; No-Go through decide_bid.' },
+        estimators: { type: 'array', items: { type: 'string' }, description: 'Estimator names (replaces the list).' } }), ['id']), annotations: RW,
+      run: async (req, row, a) => {
+        const cur = await getBid(req, row, a.id);
+        const patch = cleanFields(a);
+        if (a.status !== undefined) { if (!['Lead', 'Not started', 'In progress', 'Submitted'].includes(a.status)) throw new Error('Use decide_bid for No-Go and log_bid_results for Won / Lost / No award.'); patch.status = a.status; }
+        if (Array.isArray(a.estimators)) { patch.team = a.estimators.map((x) => String(x).trim()).filter(Boolean).slice(0, 10); patch.estimator = patch.team[0] || ''; }
+        if (!Object.keys(patch).length) throw new Error('Nothing to change.');
+        await patchBid(req, row, a.id, patch);
+        return { ok: true, id: a.id, project: cur.project, changed: Object.keys(patch) };
+      } },
+    { name: 'rate_bid', title: 'Rate a bid on the Go / No-Go scorecard', description: 'Set Good / OK / Poor on scorecard questions (territory, size, sector, capacity, risk, odds), optionally with a one-line why. "clear" removes a rating. Returns the new score and suggestion.',
+      inputSchema: obj({ id: { type: 'string' }, ratings: { type: 'object', description: 'e.g. {"territory":"good","risk":"ok"}', properties: Object.fromEntries(RATINGS.map((k) => [k, { type: 'string', enum: ['good', 'ok', 'poor', 'clear'] }])), additionalProperties: false },
+        why: { type: 'object', description: 'Optional one-line reason per question, e.g. {"odds":"5 GCs pulled plans"}', properties: Object.fromEntries(RATINGS.map((k) => [k, { type: 'string' }])), additionalProperties: false } }, ['id']), annotations: RW,
+      run: async (req, row, a) => {
+        const cur = await getBid(req, row, a.id);
+        const ratings = Object.assign({}, (cur.scorecard && cur.scorecard.ratings) || {});
+        for (const [k, v] of Object.entries(a.ratings || {})) { if (!RATINGS.includes(k)) throw new Error(`Unknown question ${k}.`); if (v === 'clear') delete ratings[k]; else if (['good', 'ok', 'poor'].includes(v)) ratings[k] = v; else throw new Error(`${k}: use good, ok, poor or clear.`); }
+        const notes = Object.assign({}, cur.score_notes || {});
+        for (const [k, v] of Object.entries(a.why || {})) { if (!RATINGS.includes(k)) throw new Error(`Unknown question ${k}.`); const t = String(v || '').trim().slice(0, 200); if (t) notes[k] = t; else delete notes[k]; }
+        await patchBid(req, row, a.id, { scorecard: Object.assign({}, cur.scorecard || {}, { ratings }), score_notes: notes });
+        const cfg = (await appGet(req, row, '/estimating/config')).scorecard;
+        return { ok: true, id: a.id, project: cur.project, ratings, ...scoreOf(cfg, ratings) };
+      } },
+    { name: 'decide_bid', title: 'Go / No-Go decision', description: 'Record the Go / No-Go call on a possible bid. Go puts it on the bid schedule (Not started). No-Go logs it as Passed and needs at least one reason from the list.',
+      inputSchema: obj({ id: { type: 'string' }, decision: { type: 'string', enum: ['go', 'no_go'] },
+        reasons: { type: 'array', items: { type: 'string', enum: ['Capacity', 'Territory', 'Size fit', 'Risk / terms (LDs, schedule)', "Low odds (crowded or another GC's owner)", 'Sub coverage'] }, description: 'No-Go reasons.' },
+        note: { type: 'string', description: 'One line on why.' } }, ['id', 'decision']), annotations: RW,
+      run: async (req, row, a) => {
+        const cur = await getBid(req, row, a.id);
+        const cfg = (await appGet(req, row, '/estimating/config')).scorecard;
+        const sc = scoreOf(cfg, (cur.scorecard && cur.scorecard.ratings) || {});
+        const who = await meName(req, row); const when = new Date().toISOString(); const note = String(a.note || '').trim().slice(0, 300);
+        let patch;
+        if (a.decision === 'go') patch = { status: 'Not started', decision: 'go', decision_score: sc.rated ? sc.score : null, decision_note: note, decided_by: who, decided_at: when };
+        else if (a.decision === 'no_go') {
+          const reasons = (Array.isArray(a.reasons) ? a.reasons : []).map(String);
+          if (!reasons.length) throw new Error('Give at least one No-Go reason.');
+          patch = { status: 'Passed', decision: 'no_go', decision_score: sc.rated ? sc.score : null, decision_note: note, decided_by: who, decided_at: when, nobid_reason: reasons[0], nobid_reasons: reasons, nobid_by: who };
+        } else throw new Error('decision must be go or no_go.');
+        await patchBid(req, row, a.id, patch);
+        return { ok: true, id: a.id, project: cur.project, decision: a.decision, status: patch.status, score: sc.rated ? sc.score : null };
+      } },
+    { name: 'log_bid_results', title: 'Log bid results', description: 'Record bid-day results: every bidder and base amount (Fager-McGee must be one of them), any alternates (deducts as negative numbers, with which ones the owner accepted), and the outcome. Bidders are ranked on base plus accepted alternates. Replaces the bidder list on the bid.',
+      inputSchema: obj({ id: { type: 'string' }, outcome: { type: 'string', enum: RESULT_OUT, description: 'Submitted = award pending.' },
+        bidders: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number', description: 'Base bid, dollars' }, alternates: { type: 'array', items: { type: ['number', 'null'] }, description: 'Price per alternate, in the same order as alternates; null = not priced.' } }, required: ['name', 'amount'], additionalProperties: false } },
+        alternates: { type: 'array', items: { type: 'object', properties: { no: { type: 'string' }, description: { type: 'string' }, accepted: { type: 'boolean' } }, additionalProperties: false } },
+        loss_reason: { type: 'string', description: 'For Lost / No award, e.g. "Price – within 3%".' }, job_no: { type: 'string', description: 'Foundation job # when Won.' }, contract_amount: { type: 'number', description: 'Contract amount when Won.' } }, ['id', 'outcome', 'bidders']), annotations: RW,
+      run: async (req, row, a) => {
+        const cur = await getBid(req, row, a.id);
+        if (!RESULT_OUT.includes(a.outcome)) throw new Error(`outcome must be one of: ${RESULT_OUT.join(', ')}.`);
+        const alts = (Array.isArray(a.alternates) ? a.alternates : []).slice(0, 30).map((x, i) => ({ no: String(x.no || '').trim() || String(i + 1), desc: String(x.description || '').trim().slice(0, 120), accepted: !!x.accepted }));
+        const acc = alts.map((x, i) => (x.accepted ? i : -1)).filter((i) => i >= 0);
+        const rows = (Array.isArray(a.bidders) ? a.bidders : []).slice(0, 60).map((b) => ({ name: isUs(b.name) ? 'Fager-McGee' : String(b.name || '').trim().slice(0, 120), amount: money(b.amount) || 0,
+          alts: alts.map((_, k) => { const v = Array.isArray(b.alternates) ? b.alternates[k] : null; return v == null ? null : money(v); }) })).filter((r) => r.name && r.amount > 0);
+        const award = (r) => r.amount + acc.reduce((t, i) => t + (r.alts[i] || 0), 0);
+        rows.sort((x, y) => award(x) - award(y));
+        const usI = rows.findIndex((r) => isUs(r.name));
+        if (usI < 0) throw new Error('Include Fager-McGee and our base bid in bidders.');
+        const clean = rows.map((r) => Object.assign({ name: r.name, amount: r.amount }, alts.length ? { alts: r.alts } : {}));
+        const won = a.outcome === 'Won'; const lostish = a.outcome === 'Lost' || a.outcome === 'No award';
+        const patch = { status: a.outcome, res_bids: clean, alternates: alts, res_tab: '', res_our_bid: award(rows[usI]), res_low: award(rows[0]), res_low_bidder: rows[0].name, res_bidders: rows.length, res_rank: usI + 1,
+          loss_reason: lostish ? String(a.loss_reason || '').slice(0, 120) : '', job_no: won ? String(a.job_no || cur.job_no || '').slice(0, 40) : (cur.job_no || ''),
+          final_contract: won && a.contract_amount ? money(a.contract_amount) : (cur.final_contract || null), res_logged_at: new Date().toISOString() };
+        await patchBid(req, row, a.id, patch);
+        return { ok: true, id: a.id, project: cur.project, outcome: a.outcome, our_place: usI + 1, bidders: rows.length, our_total: patch.res_our_bid, low_total: patch.res_low, low_bidder: patch.res_low_bidder, ranked_on: acc.length ? `base + ${acc.map((i) => `Alt ${alts[i].no}`).join(', ')}` : 'base' };
+      } },
+    { name: 'request_time_off', title: 'Request my time off', description: 'Request time off for the signed-in person (past days are fine for missed time off). It goes to the usual approver. Use get_time_off or the app to see the answer.',
+      inputSchema: obj({ start: { type: 'string', description: 'First day, YYYY-MM-DD' }, end: { type: 'string', description: 'Last day, YYYY-MM-DD (default: start)' }, type: { type: 'string', description: 'e.g. PTO, Vacation, Other (union crew: Vacation, Sick / medical, …)' },
+        hours_per_day: { type: 'number', description: 'Default 8. Less than a full day is fine.' }, note: { type: 'string' }, weekdays_only: { type: 'boolean', description: 'Skip weekends and union holidays (default true).' } }, ['start', 'type']), annotations: RW,
+      run: async (req, row, a) => {
+        if (!isDate(a.start) || (a.end && !isDate(a.end))) throw new Error('Dates must be YYYY-MM-DD.');
+        const r = await appCall(req, row, 'POST', '/time-off/request', { from: a.start, to: a.end || a.start, reason: a.type, hours: a.hours_per_day ?? undefined, note: String(a.note || '').slice(0, 300), weekdays_only: a.weekdays_only !== false });
+        return { ok: true, requested_days: r.added, already_on_file: (r.skipped || []).length, message: 'Sent for approval.' };
+      } },
+    { name: 'enter_time_off', title: 'Enter time off for an employee', description: 'Enter approved time off for someone else, the same as Mark time off on the schedule (superintendents: field crew; Office Manager: office staff, PMs and superintendents; Workforce Manager: anyone).',
+      inputSchema: obj({ employee: { type: 'string', description: 'Full name, or employee id from get_crew.' }, start: { type: 'string' }, end: { type: 'string' }, type: { type: 'string', description: 'e.g. Vacation, Sick / medical, Jury duty, PTO' },
+        hours_per_day: { type: 'number' }, note: { type: 'string' }, weekdays_only: { type: 'boolean' } }, ['employee', 'start', 'type']), annotations: RW,
+      run: async (req, row, a) => {
+        if (!isDate(a.start) || (a.end && !isDate(a.end))) throw new Error('Dates must be YYYY-MM-DD.');
+        const list = await appGet(req, row, '/employees');
+        const key = String(a.employee || '').trim().toLowerCase();
+        let hits = list.filter((e) => String(e.id) === key || nm(e).toLowerCase() === key);
+        if (!hits.length) hits = list.filter((e) => nm(e).toLowerCase().includes(key));
+        if (!hits.length) throw new Error(`No active employee matches "${a.employee}".`);
+        if (hits.length > 1) throw new Error(`More than one match: ${hits.slice(0, 8).map((e) => `${nm(e)} (id ${e.id})`).join(', ')}. Use the id.`);
+        const r = await appCall(req, row, 'POST', '/time-off', { employee_id: hits[0].id, from: a.start, to: a.end || a.start, reason: a.type, hours: a.hours_per_day ?? undefined, note: String(a.note || '').slice(0, 150), weekdays_only: a.weekdays_only !== false });
+        return { ok: true, employee: nm(hits[0]), days_added: r.added, conflicts: r.conflicts || [] };
+      } },
+  ];
+  const READ_TOOLS = TOOLS;
+  const toolsFor = (row) => (canWrite(row.scope) ? READ_TOOLS.concat(WRITE_TOOLS) : READ_TOOLS);
+  const byName = new Map(READ_TOOLS.concat(WRITE_TOOLS).map((t) => [t.name, t]));
 
   async function handle(req, row, msg) {
     const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
@@ -393,13 +553,14 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
           protocolVersion: MCP_VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : MCP_VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'fm-workforce', title: 'FM Workforce', version: '2.0.0' },
-          instructions: `Fager-McGee Workforce app, signed in as ${row.user_name}. Read-only: crew schedule, projects, crew list, time off, bid board (open bids, Go / No-Go leads, results) and verified hours. Results follow this login's permissions. Dates are YYYY-MM-DD, Central time.`,
+          instructions: `Fager-McGee Workforce app, signed in as ${row.user_name}. Reads: crew schedule, projects, crew list, time off, bid board (open bids, Go / No-Go leads, results) and verified hours. ${canWrite(row.scope) ? 'Changes (this connection allows them): add and update bids, Go / No-Go ratings and decisions, bid results with alternates, and time off. Confirm with the person before each change; nothing can be deleted.' : 'This connection is read-only.'} Everything follows this login's permissions. Dates are YYYY-MM-DD, Central time.`,
         });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: TOOLS.map(({ run, ...t }) => t) });
+      case 'tools/list': return reply({ tools: toolsFor(row).map(({ run, ...t }) => t) });
       case 'tools/call': {
         const t = byName.get(p.name);
         if (!t) return fail(-32602, `Unknown tool: ${p.name}`);
+        if (!toolsFor(row).includes(t)) return reply({ content: [{ type: 'text', text: 'This connection is read-only. To make changes, disconnect FM Workforce in Claude, connect again and pick "Read and make changes".' }], isError: true });
         try {
           const data = await t.run(req, row, p.arguments || {});
           const wrapped = Array.isArray(data) ? { items: data, count: data.length } : data;
@@ -429,4 +590,4 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
   });
 }
 
-module.exports = { mountConnector, redirectAllowed };
+module.exports = { mountConnector, redirectAllowed, VIA_SECRET };
