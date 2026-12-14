@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { VIA_SECRET } = require('./connector');
 const express = require('express');
 const { tx, getSettings } = require('./db');
 const auth = require('./auth');
@@ -61,9 +62,13 @@ function createApp(db, opts = {}) {
   });
   app.use(auth.sessionMiddleware(db));
 
-  const audit = (req, action, entity, entityId, details) =>
+  // Changes made through the Claude connector (server/connector.js) are marked via: "claude".
+  const viaClaude = (req) => !!(req && req.get && req.get('x-via-claude') === VIA_SECRET);
+  const audit = (req, action, entity, entityId, details) => {
+    const d = viaClaude(req) ? Object.assign({}, details || {}, { via: 'claude' }) : details;
     db.prepare('INSERT INTO audit_log (user_id, action, entity, entity_id, details) VALUES (?, ?, ?, ?, ?)')
-      .run(req.user ? req.user.id : null, action, entity, entityId ?? null, details ? JSON.stringify(details) : null);
+      .run(req.user ? req.user.id : null, action, entity, entityId ?? null, d ? JSON.stringify(d) : null);
+  };
 
   const api = express.Router();
   // Schedule / request crew: the Workforce Manager, superintendents, and project managers (a login
