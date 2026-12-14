@@ -358,7 +358,7 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
       } },
     { name: 'get_bids', title: 'Get bids', description: 'Bid board: open bids on the schedule, possible bids waiting on Go / No-Go, or past results. Returns a summary per bid; use get_bid for the full record.',
       inputSchema: obj({ view: { type: 'string', enum: ['open', 'leads', 'results', 'passed', 'all'], description: 'open = on the bid schedule (default); leads = waiting on Go / No-Go; results = submitted / won / lost; passed = no-bid; all.' },
-        from: { type: 'string', description: 'Bid date on or after, YYYY-MM-DD.' }, to: { type: 'string', description: 'Bid date on or before, YYYY-MM-DD.' }, search: { type: 'string', description: 'Text in project, owner or architect.' } }), annotations: RO,
+        from: { type: 'string', description: 'Bid date on or after, YYYY-MM-DD.' }, to: { type: 'string', description: 'Bid date on or before, YYYY-MM-DD.' }, search: { type: 'string', description: 'Text in project, owner, architect, SIBA job #, CDB project # or source reference.' } }), annotations: RO,
       run: async (req, row, a) => {
         const list = (await appGet(req, row, '/estimating/store/bids')).map((r) => Object.assign({}, r.data, { id: r.id, folder: (r.data && r.data.id) || null }));
         const RESULT = new Set(['Submitted', 'Won', 'Lost', 'No award', 'Cancelled', 'Rebid']);
@@ -371,14 +371,15 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
           if (view === 'open' && (st === 'Lead' || st === 'Passed' || RESULT.has(st))) return false;
           if (isDate(a.from) && !(b.bid_date >= a.from)) return false;
           if (isDate(a.to) && !(b.bid_date && b.bid_date <= a.to)) return false;
-          if (s && ![b.project, b.owner, b.architect].some((x) => String(x || '').toLowerCase().includes(s))) return false;
+          if (s && ![b.project, b.owner, b.architect, b.siba_job, b.cdb_project, b.source_ref].some((x) => String(x || '').toLowerCase().includes(s))) return false;
           return true;
         };
         return list.filter(pick).sort((x, y) => String(x.bid_date || '9').localeCompare(String(y.bid_date || '9'))).slice(0, 200).map((b) => ({
           id: b.id, project: b.project, owner: b.owner || null, architect: b.architect || null, location: b.location || null, sector: b.sector || null, delivery: b.delivery || null,
           bid_date: b.bid_date || null, bid_time: b.bid_time || null, status: b.status, rom: b.rom ?? b.published_ceiling ?? null,
           estimators: Array.isArray(b.team) ? b.team : (b.estimator ? [b.estimator] : []), decision: b.decision || null,
-          our_bid: b.res_our_bid ?? null, low_bid: b.res_low ?? null, low_bidder: b.res_low_bidder || null, place: b.res_rank ?? null, bidders: b.res_bidders ?? null }));
+          our_bid: b.res_our_bid ?? null, low_bid: b.res_low ?? null, low_bidder: b.res_low_bidder || null, place: b.res_rank ?? null, bidders: b.res_bidders ?? null,
+          source: b.source || null, siba_job: b.siba_job || null, cdb_project: b.cdb_project || null, source_ref: b.source_ref || null }));
       } },
     { name: 'get_bid', title: 'Get one bid', description: 'The full bid record by id: details, scorecard ratings and notes, Go / No-Go decision, every bidder and amount, alternates, and notes.',
       inputSchema: obj({ id: { type: 'string', description: 'Bid id from get_bids.' } }, ['id']), annotations: RO,
@@ -411,6 +412,23 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
     bid_date: { type: 'string', description: 'YYYY-MM-DD' }, bid_time: { type: 'string', description: 'e.g. 2:00 PM' }, rom: { type: 'number', description: 'Rough order of magnitude, dollars' },
     bid_opening: { type: 'string' }, submit_method: { type: 'string' }, bid_security: { type: 'string' }, prebid: { type: 'string' }, description: { type: 'string' }, notes: { type: 'string' },
   };
+  // Where a lead came from, so the nightly bid scan can match it exactly next time and the card shows it.
+  const SOURCE_FIELDS = {
+    siba_job: { type: 'string', description: 'SIBA job number, e.g. 2026-0982 (from the SIBA Nightly Update).' },
+    cdb_project: { type: 'string', description: 'CDB project number, e.g. 810-006-007.' },
+    source_ref: { type: 'string', description: 'Any other reference, e.g. "The Southern 2026-12-14 legal notice".' },
+    planholders: { type: 'string', description: 'Who has pulled plans, GCs first, e.g. "GC: Evrard; Brockman. Subs: …"' },
+    flags: { type: 'string', description: 'Short warnings, e.g. "Roofing only – typically pass"' },
+    county: { type: 'string' },
+  };
+  const cleanSource = (a) => {
+    const out = {};
+    for (const [k, key] of [['siba_job', 'siba_job'], ['cdb_project', 'cdb_project'], ['source_ref', 'source_ref'], ['planholders', 'planholders'], ['flags', 'siba_flags'], ['county', 'county']]) {
+      if (a[k] === undefined) continue;
+      out[key] = String(a[k] ?? '').trim().slice(0, k === 'planholders' ? 2000 : 200);
+    }
+    return out;
+  };
   const cleanFields = (a) => {
     const out = {};
     for (const k of Object.keys(BID_FIELDS)) {
@@ -433,27 +451,35 @@ ul{padding-left:18px;font-size:14px;line-height:1.5;color:#333}.brand{font-weigh
   }
   const WRITE_TOOLS = [
     { name: 'add_possible_bid', title: 'Add a possible bid', description: 'Add a job to Go / No-Go as a possible bid (status Lead), waiting on a Go / No-Go decision. Needs Standard on Go / No-Go.',
-      inputSchema: obj(Object.assign({}, BID_FIELDS, { source: { type: 'string', description: 'How we heard about it, e.g. "SIBA / plan room", "bids@ invite", "Owner or architect call".' } }), ['project']), annotations: RW,
+      inputSchema: obj(Object.assign({}, BID_FIELDS, { source: { type: 'string', description: 'How we heard about it, e.g. "SIBA / plan room", "Public ad", "bids@ invite", "Owner or architect call".' } }, SOURCE_FIELDS), ['project']), annotations: RW,
       run: async (req, row, a) => {
         const f = cleanFields(a); if (!f.project) throw new Error('Give the project name.');
-        let id = safeId(f.project.toUpperCase()).slice(0, 40) || 'BID';
+        const src = cleanSource(a);
         const exists = async (x) => !!(await appGet(req, row, `/estimating/store/bids/${encodeURIComponent(x)}`)).data;
-        if (await exists(id)) id = `${id.slice(0, 32)}-${Date.now().toString(36).slice(-6)}`;
+        // A SIBA job or CDB project gets a fixed id (SIBA-<job>, as the CSV import uses), so it can't be added twice.
+        const fixed = src.siba_job ? `SIBA-${safeId(src.siba_job)}` : src.cdb_project ? `CDB-${safeId(src.cdb_project)}` : null;
+        if (fixed && await exists(fixed)) throw new Error(`Already on the board as ${fixed}. Use update_bid to change it.`);
+        let id = fixed || safeId(f.project.toUpperCase()).slice(0, 40) || 'BID';
+        if (!fixed && await exists(id)) id = `${id.slice(0, 32)}-${Date.now().toString(36).slice(-6)}`;
         const doc = Object.assign({ id: '', project: f.project, owner: '', architect: '', bid_opening: '', location: '', sector: '', delivery: '', bid_date: '', bid_time: '', submit_method: '', published_ceiling: null, value_label: '', rom: null,
           bid_security: '', labor: '', prebid: '', status: 'Lead', key_risk: '', source_doc: '', team: [], estimator: '', notes: '', description: '', folder_name: '', folder_uri: '', added_at: new Date().toISOString(), scorecard: { ratings: {} } },
-        f, { status: 'Lead', source: String(a.source || '').slice(0, 100), added_via: 'Claude' });
+        f, src, { status: 'Lead', source: String(a.source || '').slice(0, 100), added_via: 'Claude' });
         await appCall(req, row, 'PUT', `/estimating/store/bids/${encodeURIComponent(id)}`, doc);
         return { ok: true, id, project: doc.project, status: 'Lead', message: `Added "${doc.project}" to Go / No-Go.` };
       } },
     { name: 'update_bid', title: 'Update a bid', description: 'Change details on a bid (owner, architect, dates, ROM, sector, notes, estimators, status). Only the fields you send change. For Go / No-Go use decide_bid; for results use log_bid_results.',
       inputSchema: obj(Object.assign({ id: { type: 'string', description: 'Bid id from get_bids.' } }, BID_FIELDS, {
         status: { type: 'string', enum: ['Lead', 'Not started', 'In progress', 'Submitted'], description: 'Working status. Won / Lost etc. go through log_bid_results; No-Go through decide_bid.' },
-        estimators: { type: 'array', items: { type: 'string' }, description: 'Estimator names (replaces the list).' } }), ['id']), annotations: RW,
+        estimators: { type: 'array', items: { type: 'string' }, description: 'Estimator names (replaces the list).' },
+        add_note: { type: 'string', description: 'A dated line added to the lead notes shown on the card, e.g. "Addendum 2: bid date moved to 1/20".' } }, SOURCE_FIELDS), ['id']), annotations: RW,
       run: async (req, row, a) => {
         const cur = await getBid(req, row, a.id);
         const patch = cleanFields(a);
         if (a.status !== undefined) { if (!['Lead', 'Not started', 'In progress', 'Submitted'].includes(a.status)) throw new Error('Use decide_bid for No-Go and log_bid_results for Won / Lost / No award.'); patch.status = a.status; }
         if (Array.isArray(a.estimators)) { patch.team = a.estimators.map((x) => String(x).trim()).filter(Boolean).slice(0, 10); patch.estimator = patch.team[0] || ''; }
+        Object.assign(patch, cleanSource(a));
+        const note = String(a.add_note || '').trim().slice(0, 500);
+        if (note) { const line = `${todayCt().slice(5).replace('-', '/')}: ${note}`; if (!String(cur.siba_notes || '').includes(note)) patch.siba_notes = cur.siba_notes ? `${cur.siba_notes} | ${line}` : line; }
         if (!Object.keys(patch).length) throw new Error('Nothing to change.');
         await patchBid(req, row, a.id, patch);
         return { ok: true, id: a.id, project: cur.project, changed: Object.keys(patch) };
