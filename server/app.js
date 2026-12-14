@@ -2320,8 +2320,10 @@ function createApp(db, opts = {}) {
   // Browsers must re-check the app's files on every load (a cheap 304 when
   // unchanged) so a new deploy shows up immediately instead of after a cache delay.
   const noCache = (res) => res.set('Cache-Control', 'no-cache');
-  // No OAuth here: answer discovery probes with 404 instead of the app's HTML page, so
-  // connector clients (claude.ai) treat /api/mcp/<token> as a no-sign-in server.
+  // Signed-in connector for Claude at /mcp (OAuth with each person's Workforce login). See server/connector.js.
+  require('./connector').mountConnector(app, db, { auth, secureCookies: opts.secureCookies });
+  // Any other discovery probe gets 404 instead of the app's HTML page, so the older token connector
+  // at /api/mcp/<token> keeps working as a no-sign-in server.
   app.all(/^\/\.well-known\//, (_req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use('/register', (_req, res) => res.status(404).json({ error: 'Not found.' }));
   // The bid board page (Estimating tab) runs in a frame inside the app, from this same site.
