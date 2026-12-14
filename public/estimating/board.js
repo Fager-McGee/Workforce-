@@ -1683,10 +1683,13 @@
         } else cap.appendChild(document.createTextNode('No bid date yet, so capacity that week can\'t be checked.'));
         main.appendChild(cap);
       }
-      if (b.siba_job || b.planholders || b.siba_notes) { // from the nightly SIBA import
+      if (b.siba_job || b.cdb_project || b.source_ref || b.planholders || b.siba_notes) { // from the nightly bid scan (SIBA, CDB, The Southern)
         const sb = el('div', 'gsiba');
         const bits = [];
         if (b.siba_job) bits.push(['SIBA #', b.siba_job]);
+        if (b.cdb_project) bits.push(['CDB #', b.cdb_project]);
+        if (b.source_ref) bits.push(['Source', b.source_ref]);
+        if (b.county) bits.push(['County', b.county]);
         if (b.siba_flags) bits.push(['Flags', b.siba_flags]);
         if (b.bid_security) bits.push(['Bid security', b.bid_security]);
         if (b.prebid) bits.push(['Pre-bid', b.prebid]);

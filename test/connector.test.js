@@ -199,3 +199,22 @@ test('a field login with a write connection still cannot change bids', async () 
   const r = await call(tok.access_token, 'add_possible_bid', { project: 'Field Try' });
   assert.equal(r.isError, true);
 });
+
+test('nightly bid scan: leads carry their SIBA / CDB reference, can only be added once, and take dated notes', async () => {
+  const clientId = await register();
+  const { v, c } = pkce();
+  const tok = await (await tokens(clientId, await signIn(clientId, 'boss', c, 'write'), v)).json();
+  const a = await call(tok.access_token, 'add_possible_bid', { project: 'Demo Public Safety Building', siba_job: '2026-0982', county: 'Jackson', planholders: 'GC: Demo Builders', flags: 'In territory', source: 'SIBA / plan room' });
+  assert.ok(!a.isError, JSON.stringify(a));
+  assert.equal(a.structuredContent.id, 'SIBA-2026-0982');
+  const again = await call(tok.access_token, 'add_possible_bid', { project: 'Demo Public Safety Building', siba_job: '2026-0982' });
+  assert.equal(again.isError, true); assert.match(again.content[0].text, /Already on the board as SIBA-2026-0982/);
+  const cdb = await call(tok.access_token, 'add_possible_bid', { project: 'Demo CDB Roof', cdb_project: '810-006-007', source: 'CDB solicitation' });
+  assert.equal(cdb.structuredContent.id, 'CDB-810-006-007');
+  const found = (await call(tok.access_token, 'get_bids', { view: 'leads', search: '2026-0982' })).structuredContent.items;
+  assert.equal(found.length, 1); assert.equal(found[0].siba_job, '2026-0982');
+  const up = await call(tok.access_token, 'update_bid', { id: 'SIBA-2026-0982', add_note: 'Addendum 1: bid date moved to 1/20', bid_date: '2027-01-20', planholders: 'GC: Demo Builders; Other GC' });
+  assert.ok(!up.isError, JSON.stringify(up));
+  const full = (await call(tok.access_token, 'get_bid', { id: 'SIBA-2026-0982' })).structuredContent;
+  assert.match(full.siba_notes, /Addendum 1/); assert.equal(full.bid_date, '2027-01-20'); assert.equal(full.county, 'Jackson'); assert.equal(full.siba_flags, 'In territory');
+});
