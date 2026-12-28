@@ -44,11 +44,13 @@ function monthLabel(ym) {
   return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 // Full Monday-start weeks covering the month, so the grid always has complete rows.
+// Weeks of a month for the time off calendar, Sunday to Saturday.
 function monthGrid(ym) {
+  const sunday = (d) => addDays(d, -new Date(d + 'T00:00:00Z').getUTCDay());
   const [y, m] = ym.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const start = weekStart(`${ym}-01`);
-  const end = addDays(weekStart(`${ym}-${String(daysInMonth).padStart(2, '0')}`), 6);
+  const start = sunday(`${ym}-01`);
+  const end = addDays(sunday(`${ym}-${String(daysInMonth).padStart(2, '0')}`), 6);
   const weeks = [];
   for (let cur = start; cur <= end; ) {
     const week = []; for (let i = 0; i < 7; i++) { week.push(cur); cur = addDays(cur, 1); }
@@ -407,7 +409,7 @@ async function renderSchedule(page) {
       ${canSchedule() && openSlots ? `<div class="stat warn"><div class="v">${openSlots}</div><div class="l">Trade requests to fill</div></div>` : ''}
       ${offPend ? `<div class="stat warn click" data-act="requests3"><div class="v">${offPend}</div><div class="l">Time-off requests</div></div>` : ''}
     </div>
-    ${canSchedule() ? `<div class="legend small"><span class="chip mini approved">✓ Approved</span><span class="chip mini pending">Pending approval</span><span class="chip mini rejected">✕ Rejected</span><span class="chip mini verified">✓✓ Hours verified</span>
+    ${canSchedule() ? `<div class="legend small"><span class="chip mini approved"><b class="ck-unver">✓</b> Approved, hours not verified</span><span class="chip mini pending">Pending approval</span><span class="chip mini rejected">✕ Rejected</span><span class="chip mini verified"><b class="ck-ver">✓✓</b> Hours verified</span>
       ${S.view === 'project' ? '<span class="muted">Drag a name card to another day, or up and down to change the order.</span>' : ''}
       ${canSchedule() && !isMgr() ? `<span class="muted">You can request crew on the jobs where you are the ${S.user.is_pm ? 'project manager' : 'superintendent'}. The workforce manager approves them.</span>` : ''}</div>` : ''}
     ${canSchedule() && !isMgr() && appr.rejected + rejSlots ? `<div class="alert warn-box"><b>${appr.rejected + rejSlots} request${appr.rejected + rejSlots > 1 ? 's were' : ' was'} rejected this week.</b> Click a struck-through name, or <button class="link" data-act="requests2">see the reasons</button>.</div>` : ''}
@@ -514,7 +516,7 @@ function chip(a, label, drag = false) {
   const over = dayTotal ? `<span class="over-flag" title="Scheduled ${fmtH(dayTotal)} hrs this day">⚠${fmtH(dayTotal)}</span>` : '';
   const st = a.status === 'scheduled' ? '' : a.status === 'no_show' ? 'no_show' : 'verified';
   const ap = a.approval_status || 'approved';
-  const apMark = ap === 'rejected' ? '<span class="ap-mark">✕</span>' : ap === 'pending' ? '<span class="ap-tag">Pending</span>' : st === 'verified' ? '<span class="ap-mark">✓✓</span>' : '<span class="ap-mark">✓</span>';
+  const apMark = ap === 'rejected' ? '<span class="ap-mark">✕</span>' : ap === 'pending' ? '<span class="ap-tag">Pending</span>' : st === 'verified' ? '<span class="ap-mark ver">✓✓</span>' : st === 'no_show' ? '<span class="ap-mark">✓</span>' : '<span class="ap-mark unver">✓</span>';
   const apText = ap === 'pending' ? `\nPending approval – requested by ${a.requested_by_name || 'superintendent'}`
     : ap === 'rejected' ? `\nRejected${a.approved_by_name ? ' by ' + a.approved_by_name : ''}: ${a.reject_reason || ''}`
       : `\nApproved${a.approved_by_name ? ' by ' + a.approved_by_name : ''}`;
@@ -691,7 +693,7 @@ function dispatchBoard(el) {
       <span class="nm">${esc(fullName(a))}<span class="small muted"> ${esc(a.trade || '')}</span></span>
       <span class="hr">${fmtH(a.planned_hours)}h</span>
       ${ap !== 'rejected' && total > warnAt ? `<span class="over-flag" title="${fmtH(total)} hrs this day">⚠${fmtH(total)}</span>` : ''}
-      ${ap === 'pending' ? '<span class="ap-tag">Pending</span>' : `<span class="ap-mark">${mark}</span>`}</div>`;
+      ${ap === 'pending' ? '<span class="ap-tag">Pending</span>' : `<span class="ap-mark ${mark === '✓' ? 'unver' : mark === '✓✓' && a.status !== 'no_show' ? 'ver' : ''}">${mark}</span>`}</div>`;
   };
 
   el.innerHTML = `
@@ -1609,7 +1611,7 @@ async function renderVerify(page) {
               : `<span class="pill job">${x.status === 'adjusted' ? 'Adjusted' : 'Verified'}</span>`}
             ${x.verify_note && !/^(From time card|Not scheduled – from time card)$/.test(x.verify_note) ? `<div class="small">${esc(x.verify_note)}</div>` : ''}
             ${x.verified_by_name ? `<div class="small muted">${esc(x.verified_by_name)}</div>` : ''}</td>
-          <td class="nowrap"><button class="ok" data-v="verified" title="Save the actual hours">✓</button>
+          <td class="nowrap"><button class="ok ${x.status === 'scheduled' ? 'ck-unver' : x.status === 'no_show' ? '' : 'ck-ver'}" data-v="verified" title="${x.status === 'scheduled' ? 'Not verified yet – click to save the actual hours' : x.status === 'no_show' ? 'Marked no-show – click to save actual hours instead' : 'Verified – click to save changed hours'}">✓</button>
             ${x.source === 'timecard' ? '<button class="danger" data-v="remove" title="Remove this time card entry">✕</button>' : '<button class="danger" data-v="no_show" title="No-show">✗</button>'}
             ${x.status !== 'scheduled' && x.source !== 'timecard' ? '<button class="link" data-v="scheduled" title="Clear the verification">undo</button>' : ''}</td>
         </tr>`).join('')}</tbody>
@@ -2578,7 +2580,7 @@ async function renderTimeOffCalendar(container) {
       ${ym !== todayStr().slice(0, 7) ? '<button data-act="cal-today">Today</button>' : ''}
       <span class="spacer"></span><span class="small muted"><span class="cal-chip staff">Office</span> <span class="cal-chip superintendent">Superintendent</span> <span class="cal-chip union">Union</span> <span class="cal-hol-key">Holiday</span></span></div>
     <div class="cal-grid">
-      ${DOW.map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+      ${[DOW[6], ...DOW.slice(0, 6)].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
       ${weeks.flat().map((d) => { const list = byDay[d] || []; const hol = r.holidays[d]; return `<div class="cal-day ${d.slice(0, 7) !== ym ? 'pad' : ''} ${d === today ? 'today' : ''} ${hol ? 'holiday' : ''}">
         <div class="cal-date">${Number(d.slice(8, 10))}${hol ? ` <span class="cal-hol">${esc(hol)}</span>` : ''}</div>
         ${(canOpen ? list : list.slice(0, 4)).map((e) => `<div class="cal-chip ${esc(e.employee_type)}${canOpen && canOpen(e) ? ' clickable" data-off="' + e.id : ''}" title="${esc(`${e.first_name} ${e.last_name} (${TYPE_LABEL[e.employee_type] || ''}) – ${e.reason || 'Off'}${canOpen && canOpen(e) ? ' · click to edit or delete' : ''}`)}">${esc(e.first_name)} ${esc(e.last_name)}</div>`).join('')}
